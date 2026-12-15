@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#100b18">
+  <meta name="description" content="MyFans — sua comunidade, seu conteúdo, suas possibilidades.">
+  <title>MyFans — Conteúdo exclusivo</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0d0912;--panel:#171020;--muted:#b9aabd;--pink:#ff5fc8;--purple:#a855f7;--line:#30213b}
+    *{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 75% 0%,#39134c 0,transparent 38%),var(--bg);color:#fff;font:16px/1.5 Inter,system-ui,Segoe UI,sans-serif}
+    a{color:inherit;text-decoration:none}.wrap{max-width:1120px;margin:auto;padding:0 24px}
+    header{height:76px;border-bottom:1px solid #ffffff16;display:flex;align-items:center}
+    nav{display:flex;align-items:center;justify-content:space-between;width:100%;gap:20px}
+    .brand{font-size:27px;font-weight:850;letter-spacing:-1.5px}.brand span{color:var(--pink)}
+    .links{display:flex;gap:25px;color:#d8c9df;font-size:14px}.actions{display:flex;gap:10px;align-items:center}
+    .btn{display:inline-flex;align-items:center;justify-content:center;padding:11px 17px;border-radius:12px;font-weight:700;border:1px solid var(--line);cursor:pointer}
+    .btn.primary{background:linear-gradient(110deg,var(--purple),var(--pink));border:0;color:white}.btn.ghost{background:#ffffff08}
+    .hero{padding:92px 0 76px;display:grid;grid-template-columns:1.15fr .85fr;gap:55px;align-items:center}
+    .eyebrow{display:inline-block;padding:7px 12px;border:1px solid #b45be855;border-radius:99px;color:#f2b6ff;background:#a855f715;font-size:12px;font-weight:750;letter-spacing:1px;text-transform:uppercase}
+    h1{font-size:clamp(42px,6vw,72px);line-height:1.02;letter-spacing:-3px;margin:22px 0}
+    h1 em{font-style:normal;background:linear-gradient(90deg,#c084fc,#ff70c9);background-clip:text;color:transparent}
+    .lead{color:#c7b7ce;font-size:18px;max-width:580px}.hero-buttons{display:flex;gap:12px;flex-wrap:wrap;margin-top:30px}
+    .visual{min-height:360px;border:1px solid #ffffff20;border-radius:28px;background:linear-gradient(145deg,#261432,#130e1b 62%);padding:22px;box-shadow:0 30px 90px #0008;position:relative;overflow:hidden}
+    .visual:before{content:"";position:absolute;width:230px;height:230px;border-radius:50%;background:#c026d355;filter:blur(65px);right:-35px;top:-45px}
+    .mock{position:relative;border:1px solid #ffffff20;border-radius:20px;background:#100b18eF;padding:18px}
+    .mock-top{display:flex;align-items:center;gap:12px}.avatar{width:48px;height:48px;border-radius:50%;background:linear-gradient(135deg,#a855f7,#ff5fc8)}
+    .muted{color:var(--muted);font-size:13px}.post{height:155px;border-radius:15px;margin-top:18px;background:linear-gradient(135deg,#52216a,#bd398d 55%,#251433);display:flex;align-items:end;padding:16px;font-weight:750}
+    .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:14px}.stat{background:#ffffff09;border:1px solid #ffffff12;border-radius:13px;padding:12px}.stat b{display:block;font-size:20px}.stat small{color:var(--muted)}
+    section.features{padding:45px 0 85px}.section-title{text-align:center;font-size:34px;letter-spacing:-1px}.section-sub{text-align:center;color:var(--muted);margin:8px auto 32px}
+    .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.card{padding:22px;border:1px solid var(--line);border-radius:18px;background:#ffffff06}.ico{font-size:25px}.card h3{margin:12px 0 6px}.card p{margin:0;color:var(--muted);font-size:14px}
+    footer{border-top:1px solid #ffffff16;padding:25px 0;color:var(--muted);font-size:13px}
+    @media(max-width:760px){.links{display:none}.hero{grid-template-columns:1fr;padding:62px 0 48px;gap:32px}.visual{min-height:320px}.cards{grid-template-columns:1fr}.wrap{padding:0 18px}h1{letter-spacing:-2px}}
+  </style>
+</head>
+<body>
+<header><div class="wrap"><nav>
+  <a class="brand" href="#">My<span>Fans</span></a>
+  <div class="links"><a href="#recursos">Recursos</a><a href="#criadores">Para criadores</a><a href="#seguranca">Segurança</a></div>
+  <div class="actions"><a class="btn ghost" href="#acesso">Entrar</a><a class="btn primary" href="#acesso">Começar</a></div>
+</nav></div></header>
+<main>
+  <div class="wrap hero">
+    <div>
+      <span class="eyebrow">Uma nova experiência para criadores</span>
+      <h1>Seu conteúdo.<br><em>Suas regras.</em></h1>
+      <p class="lead">Construa sua comunidade, compartilhe conteúdo exclusivo e transforme sua criatividade em uma oportunidade de negócio.</p>
+      <div class="hero-buttons"><a class="btn primary" href="#criadores">Quero criar minha página</a><a class="btn ghost" href="#recursos">Conhecer a plataforma</a></div>
+      <p class="muted" style="margin-top:18px">Plataforma em desenvolvimento · acesso antecipado em breve</p>
+    </div>
+    <div class="visual" aria-label="Prévia ilustrativa da área do criador">
+      <div class="mock">
+        <div class="mock-top"><div class="avatar"></div><div><b>Seu espaço exclusivo</b><div class="muted">@seuperfil · Criador</div></div></div>
+        <div class="post">Conteúdo exclusivo para sua comunidade</div>
+        <div class="stats"><div class="stat"><b>Comunidade</b><small>Seus fãs</small></div><div class="stat"><b>Conteúdo</b><small>Suas publicações</small></div><div class="stat"><b>Ganhos</b><small>Seu painel</small></div></div>
+      </div>
+    </div>
+  </div>
+  <section class="features" id="recursos"><div class="wrap">
+    <h2 class="section-title">Tudo para sua comunidade crescer</h2>
+    <p class="section-sub">Uma estrutura pensada para criadores e assinantes.</p>
+    <div class="cards">
+      <article class="card"><div class="ico">✦</div><h3>Conteúdo exclusivo</h3><p>Organize publicações abertas, assinaturas e conteúdos individuais pagos.</p></article>
+      <article class="card"><div class="ico">♡</div><h3>Comunidade e mensagens</h3><p>Crie relacionamento com seguidores por meio de perfis e comunicação privada.</p></article>
+      <article class="card"><div class="ico">↗</div><h3>Painel do criador</h3><p>Acompanhe assinantes, desempenho, receitas e solicitações financeiras.</p></article>
+    </div>
+  </div></section>
+  <section class="features" id="criadores" style="padding-top:0"><div class="wrap" style="text-align:center">
+    <h2 class="section-title">Sua criatividade merece espaço.</h2>
+    <p class="section-sub">Estamos construindo as ferramentas para você publicar e monetizar com transparência.</p>
+    <a class="btn primary" href="#acesso">Quero saber mais</a>
+  </div></section>
+  <section id="seguranca" class="wrap" style="padding-bottom:60px"><div class="card"><h3>Segurança e responsabilidade desde o início</h3><p>O projeto prevê verificação de idade e identidade, consentimento e direitos de imagem, moderação, privacidade e proteção de pagamentos e conteúdos.</p></div></section>
+  <div id="acesso" class="wrap" style="padding-bottom:55px"><p class="muted">O cadastro e o login serão habilitados após a integração do backend e do banco de dados.</p></div>
+</main>
+<footer><div class="wrap">© 2026 MyFans. Todos os direitos reservados. <span style="float:right">Preto · Roxo · Rosa</span></div></footer>
+</body></html>
