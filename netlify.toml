@@ -3,6 +3,6 @@
 
 [[redirects]]
   from = "/api/*"
-  to = "https://SEU-RENDER.onrender.com/api/:splat"
+  to = "https://myfans-api-6r36.onrender.com/api/:splat"
   status = 200
   force = true
