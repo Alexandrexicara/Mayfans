@@ -6,7 +6,8 @@
   "main": "server.js",
   "scripts": {
     "start": "node migrate.js && node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "prestart": "node --check server.js && node --check app.js"
   },
   "engines": {
     "node": ">=20"
