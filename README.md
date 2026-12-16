@@ -1,51 +1,58 @@
 # MyFans
 
-Plataforma de comunidade e monetização para criadores de conteúdo.
-
-## Identidade
-- Marca: **MyFans**
-- Repositório: `Alexandrexicara/Mayfans`
-- Visual: preto, roxo e rosa
-
-## Implementado no repositório
-- [x] Landing page responsiva e interface mobile
-- [x] Cadastro de criador e assinante com validação de idade 18+
-- [x] Login com senha hash bcrypt e JWT
-- [x] Perfil de criador editável
-- [x] Feed público e publicações exclusivas para assinantes ativos
-- [x] Solicitação de assinatura com estado pendente até confirmação real de pagamento
-- [x] Painel inicial do criador
-- [x] Resumo administrativo protegido por função
-- [x] PostgreSQL schema e migração automática
-- [x] Health check da API
-- [x] Rate limit no login/cadastro, Helmet e validação Zod
+Plataforma de comunidade e monetização para criadores de conteúdo. Identidade visual preta, roxa e rosa. A plataforma é destinada exclusivamente a maiores de 18 anos.
 
 ## Infraestrutura
-- Frontend: Netlify (configuração no netlify.toml)
-- Backend: Render Blueprint `MyFans` (plano free no plano proposto)
-- Banco: Neon PostgreSQL, projeto `myfans-platform`, região São Paulo (`aws-sa-east-1`)
-- Repositório: GitHub
+- Frontend: Netlify — https://myfans-c6a5.netlify.app
+- Backend: Render — https://mayfans.onrender.com
+- Banco: Neon PostgreSQL
+- Repositório: https://github.com/Alexandrexicara/Mayfans
 
-## Endpoints principais
-- `GET /api/health`
-- `POST /api/auth/register`
-- `POST /api/auth/login`
-- `GET /api/me`
-- `GET /api/creators`
-- `GET /api/creators/:slug`
-- `PATCH /api/creator/profile`
-- `GET /api/posts`
-- `POST /api/posts`
-- `POST /api/subscriptions/request`
-- `GET /api/admin/summary`
-- `POST /api/admin/bootstrap` (protegido por segredo de uso único)
+## Funcionalidades no código
+- Cadastro e login com validação de idade, bcrypt e JWT.
+- Perfis de criadores e feed público/para assinantes.
+- Painel inicial do criador e painel administrativo.
+- Banco com tabelas para usuários, perfis, publicações e assinaturas.
+- Mensagens privadas entre criador e assinante ativo (consulta e envio via API).
+- Calendário de criador com criação, listagem e exclusão de eventos; agenda visível conforme acesso.
+- Preparação de upload assinado para Cloudinary e registro de mídia.
+- Estrutura inicial de chamadas individuais com criação de sessão e sinalização WebRTC armazenada via API.
+- Health check e migração automática do PostgreSQL.
 
-## Ainda depende de integração/credenciais e testes
-- Confirmação de pagamentos Pix/cartão por webhook do provedor
-- Saques e repasses
-- Armazenamento privado de mídia com URLs assinadas
-- Mensagens em tempo real, notificações e lives
-- Verificação de identidade/idade por provedor, moderação e denúncias
-- Termos, privacidade e revisão jurídica antes de produção
+## Rotas novas
+- `GET /api/creator/subscribers`
+- `GET|POST /api/messages/:userId`
+- `GET|POST /api/calendar`
+- `DELETE /api/calendar/:id`
+- `POST /api/media/sign`
+- `POST /api/media/complete`
+- `POST /api/calls`
+- `GET|PATCH /api/calls/:id`
+- `GET|POST /api/calls/:id/signals`
 
-**Não há pagamentos simulados:** a assinatura permanece pendente até webhook verificado de pagamento. Não publique para uso comercial antes de concluir os itens de segurança, mídia e pagamentos.
+## Variáveis no Render
+Já existentes: `DATABASE_URL`, `DATABASE_SSL`, `JWT_SECRET`, `CORS_ORIGIN`, `ADMIN_BOOTSTRAP_TOKEN`.
+
+Para mídia, configurar no Render:
+- `CLOUDINARY_CLOUD_NAME`
+- `CLOUDINARY_API_KEY`
+- `CLOUDINARY_API_SECRET`
+
+Não coloque valores reais de segredos no GitHub, no Netlify ou no frontend. Use somente Environment Variables do serviço backend no Render.
+
+## O que ainda NÃO está pronto/validado
+- Upload real pelo navegador integrado ao formulário de publicação (API de assinatura e confirmação já preparadas; falta ligar a interface e testar com conta Cloudinary).
+- Chamadas de vídeo com interface WebRTC completa, captura de câmera/microfone, troca ICE e fallback TURN. A API de sessão/sinalização é apenas a base; não anuncie chamadas como disponíveis.
+- Lives/streaming ao vivo.
+- Cobrança Pix/cartão, webhooks de confirmação, renovação/cancelamento automático, comissão e saques.
+- Notificações em tempo real, moderação, denúncias, verificação documental de identidade/idade e revisão jurídica.
+
+## Testes obrigatórios antes de abrir ao público
+1. Verificar `GET /api/health` no Render e a URL pública do Netlify.
+2. Confirmar que a migração criou as novas tabelas no Neon.
+3. Testar cadastro, login, permissões, calendário e mensagens com duas contas de teste.
+4. Configurar as três variáveis Cloudinary no Render e testar upload de imagem e vídeo.
+5. Implementar e testar WebRTC com STUN/TURN antes de liberar chamadas.
+6. Integrar um provedor de pagamento e validar webhooks assinados antes de ativar assinaturas.
+
+A assinatura continua pendente até confirmação real de pagamento. Não use dados ou pagamentos simulados em produção.
