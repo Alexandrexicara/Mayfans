@@ -1,58 +1,53 @@
 # MyFans
 
-Plataforma de comunidade e monetização para criadores de conteúdo. Identidade visual preta, roxa e rosa. A plataforma é destinada exclusivamente a maiores de 18 anos.
+Plataforma de comunidade e assinaturas para criadores, com identidade preta, roxa e rosa e acesso exclusivo para maiores de 18 anos.
 
 ## Infraestrutura
-- Frontend: Netlify — https://myfans-c6a5.netlify.app
-- Backend: Render — https://mayfans.onrender.com
+- Frontend: https://myfans-c6a5.netlify.app
+- Backend: https://mayfans.onrender.com
 - Banco: Neon PostgreSQL
-- Repositório: https://github.com/Alexandrexicara/Mayfans
+- Código: https://github.com/Alexandrexicara/Mayfans
 
-## Funcionalidades no código
-- Cadastro e login com validação de idade, bcrypt e JWT.
-- Perfis de criadores e feed público/para assinantes.
-- Painel inicial do criador e painel administrativo.
-- Banco com tabelas para usuários, perfis, publicações e assinaturas.
-- Mensagens privadas entre criador e assinante ativo (consulta e envio via API).
-- Calendário de criador com criação, listagem e exclusão de eventos; agenda visível conforme acesso.
-- Preparação de upload assinado para Cloudinary e registro de mídia.
-- Estrutura inicial de chamadas individuais com criação de sessão e sinalização WebRTC armazenada via API.
-- Health check e migração automática do PostgreSQL.
+## Implementado no código
+- Cadastro/login, validação 18+, senha com bcrypt e sessão JWT.
+- Perfis, feed e publicações.
+- Calendário de eventos do criador.
+- Mensagens privadas entre criador e assinante ativo.
+- Upload de imagens/vídeos no Cloudinary pelo estúdio do criador.
+- Upload configurado para entrega autenticada; autorização da mídia verificada no backend.
+- Chamadas individuais com captura de câmera/microfone, controles e sinalização WebRTC.
+- Salas de live com captura de câmera/microfone, transmissão WebRTC direta e até cinco espectadores simultâneos.
+- Tabelas iniciais para transações, eventos de webhook e pedidos de saque.
+- Verificação de sintaxe JavaScript antes de iniciar o serviço.
 
-## Rotas novas
-- `GET /api/creator/subscribers`
-- `GET|POST /api/messages/:userId`
-- `GET|POST /api/calendar`
-- `DELETE /api/calendar/:id`
-- `POST /api/media/sign`
-- `POST /api/media/complete`
-- `POST /api/calls`
-- `GET|PATCH /api/calls/:id`
-- `GET|POST /api/calls/:id/signals`
-
-## Variáveis no Render
+## Variáveis do Render
 Já existentes: `DATABASE_URL`, `DATABASE_SSL`, `JWT_SECRET`, `CORS_ORIGIN`, `ADMIN_BOOTSTRAP_TOKEN`.
 
-Para mídia, configurar no Render:
+Cloudinary:
 - `CLOUDINARY_CLOUD_NAME`
 - `CLOUDINARY_API_KEY`
 - `CLOUDINARY_API_SECRET`
+- `CLOUDINARY_AUTH_TOKEN_KEY` — chave de autenticação de entrega configurada na segurança do Cloudinary.
 
-Não coloque valores reais de segredos no GitHub, no Netlify ou no frontend. Use somente Environment Variables do serviço backend no Render.
+Chamadas e lives:
+- `TURN_URLS`
+- `TURN_USERNAME`
+- `TURN_CREDENTIAL`
 
-## O que ainda NÃO está pronto/validado
-- Upload real pelo navegador integrado ao formulário de publicação (API de assinatura e confirmação já preparadas; falta ligar a interface e testar com conta Cloudinary).
-- Chamadas de vídeo com interface WebRTC completa, captura de câmera/microfone, troca ICE e fallback TURN. A API de sessão/sinalização é apenas a base; não anuncie chamadas como disponíveis.
-- Lives/streaming ao vivo.
-- Cobrança Pix/cartão, webhooks de confirmação, renovação/cancelamento automático, comissão e saques.
-- Notificações em tempo real, moderação, denúncias, verificação documental de identidade/idade e revisão jurídica.
+STUN público é usado como fallback inicial. TURN é recomendado para redes com NAT/firewall restritivo. Sem TURN, algumas chamadas podem não conectar.
 
-## Testes obrigatórios antes de abrir ao público
-1. Verificar `GET /api/health` no Render e a URL pública do Netlify.
-2. Confirmar que a migração criou as novas tabelas no Neon.
-3. Testar cadastro, login, permissões, calendário e mensagens com duas contas de teste.
-4. Configurar as três variáveis Cloudinary no Render e testar upload de imagem e vídeo.
-5. Implementar e testar WebRTC com STUN/TURN antes de liberar chamadas.
-6. Integrar um provedor de pagamento e validar webhooks assinados antes de ativar assinaturas.
+## Limitações que ainda precisam de configuração/validação
+- Cloudinary: configurar entrega autenticada e a chave de token; testar upload e links temporários. Não liberar conteúdo pago antes de validar que URLs sem autorização não abrem.
+- Chamadas/lives: testar em dois dispositivos e redes diferentes; configurar TURN. A live é P2P em malha, limitada a cinco espectadores e não substitui infraestrutura de streaming escalável/CDN.
+- Pagamentos: provedor ainda não selecionado. Pix, cartão, recorrência, webhooks assinados, comissões e saques não estão ativos. As tabelas de transação e saque são apenas a base de dados.
+- Moderação, denúncias, verificação documental de identidade/idade, notificações e revisão jurídica ainda precisam ser concluídas.
 
-A assinatura continua pendente até confirmação real de pagamento. Não use dados ou pagamentos simulados em produção.
+## Rotas principais adicionadas
+- `GET|POST /api/messages/:userId`
+- `GET|POST /api/calendar`, `DELETE /api/calendar/:id`
+- `POST /api/media/sign`, `POST /api/media/complete`, `GET /api/media/:id/delivery`
+- `GET|POST /api/calls`, `PATCH /api/calls/:id`, `GET /api/calls/ice-config`, `POST|GET /api/calls/:id/signals`
+- `GET|POST /api/lives`, `POST /api/lives/:id/join`, `GET|POST /api/lives/:id/signals`, `PATCH /api/lives/:id/end`
+
+## Publicação
+O Render executa `npm start`, que aplica `schema.sql` e verifica a sintaxe de `server.js` e `app.js` antes de iniciar. Confirmar o deploy e testar os fluxos reais antes de abrir ao público.
