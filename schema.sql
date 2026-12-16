@@ -93,3 +93,64 @@ CREATE TABLE IF NOT EXISTS media_assets (
  resource_type VARCHAR(12) NOT NULL CHECK(resource_type IN ('image','video','raw')),
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS live_sessions (
+ id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+ creator_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ title VARCHAR(160) NOT NULL,
+ description VARCHAR(1000) NOT NULL DEFAULT '',
+ visibility VARCHAR(16) NOT NULL DEFAULT 'subscribers' CHECK(visibility IN ('public','subscribers')),
+ status VARCHAR(16) NOT NULL DEFAULT 'live' CHECK(status IN ('live','ended')),
+ started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ ended_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS live_sessions_active_idx ON live_sessions(status,started_at DESC);
+CREATE TABLE IF NOT EXISTS live_participants (
+ live_id UUID NOT NULL REFERENCES live_sessions(id) ON DELETE CASCADE,
+ user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ PRIMARY KEY(live_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS live_signals (
+ id BIGSERIAL PRIMARY KEY,
+ live_id UUID NOT NULL REFERENCES live_sessions(id) ON DELETE CASCADE,
+ sender_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ recipient_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ payload JSONB NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS live_signals_delivery_idx ON live_signals(live_id,recipient_id,id);
+CREATE TABLE IF NOT EXISTS payment_transactions (
+ id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+ user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ creator_id UUID REFERENCES users(id) ON DELETE SET NULL,
+ subscription_id UUID REFERENCES subscriptions(id) ON DELETE SET NULL,
+ provider VARCHAR(40) NOT NULL,
+ provider_reference VARCHAR(200),
+ amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+ currency CHAR(3) NOT NULL DEFAULT 'BRL',
+ status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','refunded','cancelled')),
+ payment_method VARCHAR(20) NOT NULL CHECK(payment_method IN ('pix','card')),
+ metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ UNIQUE(provider,provider_reference)
+);
+CREATE TABLE IF NOT EXISTS payout_requests (
+ id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+ creator_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+ pix_key TEXT NOT NULL,
+ status VARCHAR(20) NOT NULL DEFAULT 'requested' CHECK(status IN ('requested','processing','paid','rejected')),
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS payment_webhook_events (
+ id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+ provider VARCHAR(40) NOT NULL,
+ event_id VARCHAR(200) NOT NULL,
+ received_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ processed_at TIMESTAMPTZ,
+ UNIQUE(provider,event_id)
+);
