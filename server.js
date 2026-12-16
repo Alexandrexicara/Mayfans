@@ -120,6 +120,106 @@ app.post("/api/admin/bootstrap",rateLimit({windowMs:3600000,limit:5}),asyncRoute
     VALUES($1,$2,$3,'admin','1990-01-01',NOW()) ON CONFLICT(email) DO UPDATE SET role='admin' RETURNING id,email,display_name,role`,[d.email.toLowerCase(),hash,d.displayName]);
   res.status(201).json({user:rows[0]});
 }));
+
+const crypto = require("crypto");
+const isMember = async (creatorId, fanId) => {
+  const q=await pool.query("SELECT 1 FROM subscriptions WHERE creator_id=$1 AND subscriber_id=$2 AND status='active' LIMIT 1",[creatorId,fanId]);
+  return q.rowCount>0;
+};
+const cloudinaryReady = () => Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET);
+app.get("/api/messages/:userId",auth,asyncRoute(async(req,res)=>{
+  const other=req.params.userId;
+  if(other===req.user.id) return res.status(400).json({error:"Conversa inválida."});
+  const peer=await pool.query("SELECT id,role FROM users WHERE id=$1 AND status='active'",[other]);
+  if(!peer.rows[0]) return res.status(404).json({error:"Usuário não encontrado."});
+  const creatorId=req.user.role==="creator"?req.user.id:other;
+  const fanId=req.user.role==="fan"?req.user.id:other;
+  if(peer.rows[0].role===req.user.role || !(await isMember(creatorId,fanId))) return res.status(403).json({error:"Mensagens disponíveis entre criador e assinante ativo."});
+  await pool.query("UPDATE messages SET read_at=NOW() WHERE sender_id=$1 AND recipient_id=$2 AND read_at IS NULL",[other,req.user.id]);
+  const {rows}=await pool.query("SELECT id,sender_id,recipient_id,body,read_at,created_at FROM messages WHERE (sender_id=$1 AND recipient_id=$2) OR (sender_id=$2 AND recipient_id=$1) ORDER BY created_at ASC LIMIT 200",[req.user.id,other]);
+  res.json({messages:rows});
+}));
+app.post("/api/messages/:userId",auth,asyncRoute(async(req,res)=>{
+  const other=req.params.userId;
+  const data=z.object({body:z.string().trim().min(1).max(5000)}).parse(req.body);
+  const peer=await pool.query("SELECT id,role FROM users WHERE id=$1 AND status='active'",[other]);
+  if(!peer.rows[0] || peer.rows[0].role===req.user.role) return res.status(404).json({error:"Destinatário inválido."});
+  const creatorId=req.user.role==="creator"?req.user.id:other, fanId=req.user.role==="fan"?req.user.id:other;
+  if(!(await isMember(creatorId,fanId))) return res.status(403).json({error:"É necessário ter assinatura ativa para trocar mensagens."});
+  const {rows}=await pool.query("INSERT INTO messages(sender_id,recipient_id,body) VALUES($1,$2,$3) RETURNING id,sender_id,recipient_id,body,created_at",[req.user.id,other,data.body]);
+  res.status(201).json({message:rows[0]});
+}));
+app.get("/api/calendar",auth,asyncRoute(async(req,res)=>{
+  const creatorId=req.user.role==="creator"?req.user.id:req.query.creatorId;
+  if(!creatorId) return res.status(400).json({error:"Informe o criador."});
+  const {rows}=await pool.query(`SELECT e.id,e.creator_id,e.title,e.description,e.starts_at,e.ends_at,e.event_type,e.visibility
+    FROM creator_events e WHERE e.creator_id=$1 AND (e.visibility='public' OR $2='creator' OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=e.creator_id AND s.subscriber_id=$3 AND s.status='active'))
+    AND e.starts_at >= NOW()-INTERVAL '30 days' ORDER BY e.starts_at LIMIT 100`,[creatorId,req.user.role,req.user.id]);
+  res.json({events:rows});
+}));
+app.post("/api/calendar",auth,role("creator"),asyncRoute(async(req,res)=>{
+  const d=z.object({title:z.string().trim().min(2).max(160),description:z.string().max(2000).optional(),startsAt:z.string().datetime(),endsAt:z.string().datetime().optional(),eventType:z.enum(["post","live","call","other"]).default("post"),visibility:z.enum(["public","subscribers"]).default("subscribers")}).parse(req.body);
+  const {rows}=await pool.query("INSERT INTO creator_events(creator_id,title,description,starts_at,ends_at,event_type,visibility) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *",[req.user.id,d.title,d.description||"",d.startsAt,d.endsAt||null,d.eventType,d.visibility]);
+  res.status(201).json({event:rows[0]});
+}));
+app.delete("/api/calendar/:id",auth,role("creator"),asyncRoute(async(req,res)=>{
+  const q=await pool.query("DELETE FROM creator_events WHERE id=$1 AND creator_id=$2",[req.params.id,req.user.id]);
+  if(!q.rowCount) return res.status(404).json({error:"Evento não encontrado."});
+  res.json({deleted:true});
+}));
+app.post("/api/media/sign",auth,role("creator"),asyncRoute(async(req,res)=>{
+  if(!cloudinaryReady()) return res.status(503).json({error:"Cloudinary ainda não foi configurado no Render."});
+  const d=z.object({resourceType:z.enum(["image","video"]).default("image")}).parse(req.body||{});
+  const timestamp=Math.floor(Date.now()/1000), folder="myfans/"+req.user.id;
+  const params="folder="+folder+"&timestamp="+timestamp;
+  const signature=crypto.createHash("sha1").update(params+process.env.CLOUDINARY_API_SECRET).digest("hex");
+  res.json({cloudName:process.env.CLOUDINARY_CLOUD_NAME,apiKey:process.env.CLOUDINARY_API_KEY,timestamp,folder,resourceType:d.resourceType,signature});
+}));
+app.post("/api/media/complete",auth,role("creator"),asyncRoute(async(req,res)=>{
+  if(!cloudinaryReady()) return res.status(503).json({error:"Cloudinary ainda não foi configurado."});
+  const d=z.object({publicId:z.string().min(1).max(500),secureUrl:z.string().url().max(2000),version:z.string().regex(/^\d+$/),signature:z.string().regex(/^[a-f0-9]{40}$/),resourceType:z.enum(["image","video"])}).parse(req.body);
+  const expected=crypto.createHash("sha1").update("public_id="+d.publicId+"&version="+d.version+process.env.CLOUDINARY_API_SECRET).digest("hex");
+  if(!crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(d.signature))) return res.status(400).json({error:"Assinatura de mídia inválida."});
+  if(!d.publicId.startsWith("myfans/"+req.user.id+"/")) return res.status(403).json({error:"Arquivo não pertence a este criador."});
+  const {rows}=await pool.query("INSERT INTO media_assets(owner_id,public_id,secure_url,resource_type) VALUES($1,$2,$3,$4) RETURNING id,public_id,secure_url,resource_type,created_at",[req.user.id,d.publicId,d.secureUrl,d.resourceType]);
+  res.status(201).json({asset:rows[0]});
+}));
+app.post("/api/calls",auth,asyncRoute(async(req,res)=>{
+  const d=z.object({creatorId:z.string().uuid()}).parse(req.body);
+  const creator=await pool.query("SELECT id,role FROM users WHERE id=$1 AND status='active'",[d.creatorId]);
+  if(!creator.rows[0] || creator.rows[0].role!=="creator" || req.user.role!=="fan") return res.status(400).json({error:"Chamada deve ser solicitada a um criador."});
+  if(!(await isMember(d.creatorId,req.user.id))) return res.status(403).json({error:"É necessária uma assinatura ativa."});
+  const {rows}=await pool.query("INSERT INTO call_sessions(creator_id,fan_id) VALUES($1,$2) RETURNING id,creator_id,fan_id,status,created_at",[d.creatorId,req.user.id]);
+  res.status(201).json({call:rows[0]});
+}));
+app.get("/api/calls/:id",auth,asyncRoute(async(req,res)=>{
+  const {rows}=await pool.query("SELECT * FROM call_sessions WHERE id=$1 AND (creator_id=$2 OR fan_id=$2)",[req.params.id,req.user.id]);
+  if(!rows[0]) return res.status(404).json({error:"Chamada não encontrada."});
+  res.json({call:rows[0]});
+}));
+app.patch("/api/calls/:id",auth,asyncRoute(async(req,res)=>{
+  const d=z.object({status:z.enum(["accepted","rejected","ended","live"]),offer:z.any().optional(),answer:z.any().optional()}).parse(req.body);
+  const {rows}=await pool.query("SELECT * FROM call_sessions WHERE id=$1 AND (creator_id=$2 OR fan_id=$2)",[req.params.id,req.user.id]);
+  const c=rows[0]; if(!c) return res.status(404).json({error:"Chamada não encontrada."});
+  if(d.status==="accepted" && req.user.id!==c.creator_id) return res.status(403).json({error:"Somente o criador pode aceitar."});
+  const update=await pool.query("UPDATE call_sessions SET status=$1,offer=COALESCE($2,offer),answer=COALESCE($3,answer),updated_at=NOW() WHERE id=$4 RETURNING *",[d.status,d.offer?JSON.stringify(d.offer):null,d.answer?JSON.stringify(d.answer):null,req.params.id]);
+  res.json({call:update.rows[0]});
+}));
+app.post("/api/calls/:id/signals",auth,asyncRoute(async(req,res)=>{
+  const c=await pool.query("SELECT id FROM call_sessions WHERE id=$1 AND (creator_id=$2 OR fan_id=$2) AND status IN ('accepted','live')",[req.params.id,req.user.id]);
+  if(!c.rowCount) return res.status(404).json({error:"Chamada ativa não encontrada."});
+  const d=z.object({payload:z.record(z.any())}).parse(req.body);
+  const {rows}=await pool.query("INSERT INTO call_signals(call_id,sender_id,payload) VALUES($1,$2,$3) RETURNING id,created_at",[req.params.id,req.user.id,JSON.stringify(d.payload)]);
+  res.status(201).json({signal:rows[0]});
+}));
+app.get("/api/calls/:id/signals",auth,asyncRoute(async(req,res)=>{
+  const c=await pool.query("SELECT id FROM call_sessions WHERE id=$1 AND (creator_id=$2 OR fan_id=$2)",[req.params.id,req.user.id]);
+  if(!c.rowCount) return res.status(404).json({error:"Chamada não encontrada."});
+  const after=Math.max(0,Number(req.query.after)||0);
+  const {rows}=await pool.query("SELECT id,sender_id,payload,created_at FROM call_signals WHERE call_id=$1 AND sender_id<>$2 AND id>$3 ORDER BY id LIMIT 100",[req.params.id,req.user.id,after]);
+  res.json({signals:rows});
+}));
+
 app.use((err,_req,res,_next)=>{
   if (err instanceof z.ZodError) return res.status(400).json({error:"Dados inválidos.",details:err.issues.map(i=>({field:i.path.join("."),message:i.message}))});
   console.error(err);
