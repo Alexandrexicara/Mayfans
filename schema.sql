@@ -183,3 +183,5 @@ ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS creator_payment_transaction_i
 
 ALTER TABLE payment_transactions DROP CONSTRAINT IF EXISTS payment_transactions_payment_method_check;
 ALTER TABLE payment_transactions ADD CONSTRAINT payment_transactions_payment_method_check CHECK(payment_method IN ('pix','card','pix_or_card'));
+
+ALTER TABLE mercadopago_oauth_states ADD COLUMN IF NOT EXISTS code_verifier_enc TEXT;
