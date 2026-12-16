@@ -196,6 +196,16 @@ app.post("/api/calls",auth,asyncRoute(async(req,res)=>{
   const {rows}=await pool.query("INSERT INTO call_sessions(creator_id,fan_id) VALUES($1,$2) RETURNING id,creator_id,fan_id,status,created_at",[d.creatorId,req.user.id]);
   res.status(201).json({call:rows[0]});
 }));
+app.get("/api/calls",auth,asyncRoute(async(req,res)=>{
+ const field=req.user.role==="creator"?"creator_id":"fan_id";
+ const {rows}=await pool.query("SELECT c.id,c.creator_id,c.fan_id,c.status,c.created_at,u.display_name AS other_name FROM call_sessions c JOIN users u ON u.id=CASE WHEN c.creator_id=$1 THEN c.fan_id ELSE c.creator_id END WHERE c."+field+"=$1 AND c.status IN ('requested','accepted','live') ORDER BY c.created_at DESC LIMIT 50",[req.user.id]);
+ res.json({calls:rows});
+}));
+app.get("/api/calls/ice-config",auth,(req,res)=>{
+ const servers=[{urls:"stun:stun.l.google.com:19302"},{urls:"stun:stun1.l.google.com:19302"}];
+ if(process.env.TURN_URLS && process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL) servers.push({urls:process.env.TURN_URLS.split(",").map(x=>x.trim()).filter(Boolean),username:process.env.TURN_USERNAME,credential:process.env.TURN_CREDENTIAL});
+ res.json({iceServers:servers,turnConfigured:servers.length>2});
+});
 app.get("/api/calls/:id",auth,asyncRoute(async(req,res)=>{
   const {rows}=await pool.query("SELECT * FROM call_sessions WHERE id=$1 AND (creator_id=$2 OR fan_id=$2)",[req.params.id,req.user.id]);
   if(!rows[0]) return res.status(404).json({error:"Chamada não encontrada."});
