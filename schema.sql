@@ -156,3 +156,27 @@ CREATE TABLE IF NOT EXISTS payment_webhook_events (
 );
 
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS media_asset_id UUID REFERENCES media_assets(id) ON DELETE SET NULL;
+
+
+-- Mercado Pago: duas cobranças independentes (comissão da plataforma e plano do criador).
+CREATE TABLE IF NOT EXISTS creator_mp_accounts (
+ creator_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ mp_user_id VARCHAR(80) NOT NULL,
+ nickname VARCHAR(160),
+ access_token_enc TEXT NOT NULL,
+ refresh_token_enc TEXT,
+ expires_at TIMESTAMPTZ,
+ connected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS mercadopago_oauth_states (
+ state_hash VARCHAR(64) PRIMARY KEY,
+ creator_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ expires_at TIMESTAMPTZ NOT NULL,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS commission_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS platform_payment_status VARCHAR(20) NOT NULL DEFAULT 'pending';
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS creator_payment_status VARCHAR(20) NOT NULL DEFAULT 'pending';
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS platform_payment_transaction_id UUID;
+ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS creator_payment_transaction_id UUID;
