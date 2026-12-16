@@ -252,7 +252,7 @@ app.get("/api/calls/:id/signals",auth,asyncRoute(async(req,res)=>{
 
 app.get("/api/lives",auth,asyncRoute(async(req,res)=>{
  const {rows}=await pool.query(`SELECT l.id,l.creator_id,l.title,l.description,l.visibility,l.started_at,u.display_name,
-  (SELECT COUNT(*)::int FROM live_participants p WHERE p.live_id=l.id) AS viewers
+  (SELECT COUNT(*)::int FROM live_participants p WHERE p.live_id=l.id AND p.last_seen_at>NOW()-INTERVAL '2 minutes') AS viewers
   FROM live_sessions l JOIN users u ON u.id=l.creator_id WHERE l.status='live' AND (l.visibility='public' OR l.creator_id=$1 OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=l.creator_id AND s.subscriber_id=$1 AND s.status='active'))
   ORDER BY l.started_at DESC LIMIT 50`,[req.user.id]);
  res.json({lives:rows});
@@ -274,7 +274,7 @@ app.post("/api/lives/:id/join",auth,asyncRoute(async(req,res)=>{
 app.get("/api/lives/:id/participants",auth,role("creator"),asyncRoute(async(req,res)=>{
  const owner=await pool.query("SELECT 1 FROM live_sessions WHERE id=$1 AND creator_id=$2 AND status='live'",[req.params.id,req.user.id]);
  if(!owner.rowCount)return res.status(404).json({error:"Transmissão ativa não encontrada."});
- const {rows}=await pool.query("SELECT p.user_id,u.display_name FROM live_participants p JOIN users u ON u.id=p.user_id WHERE p.live_id=$1 AND p.user_id<>$2",[req.params.id,req.user.id]);
+ const {rows}=await pool.query("SELECT p.user_id,u.display_name FROM live_participants p JOIN users u ON u.id=p.user_id WHERE p.live_id=$1 AND p.user_id<>$2 AND p.last_seen_at>NOW()-INTERVAL '2 minutes'",[req.params.id,req.user.id]);
  res.json({participants:rows});
 }));
 app.post("/api/lives/:id/signals",auth,asyncRoute(async(req,res)=>{
@@ -289,6 +289,7 @@ app.post("/api/lives/:id/signals",auth,asyncRoute(async(req,res)=>{
 app.get("/api/lives/:id/signals",auth,asyncRoute(async(req,res)=>{
  const member=await pool.query("SELECT 1 FROM live_participants WHERE live_id=$1 AND user_id=$2",[req.params.id,req.user.id]);
  if(!member.rowCount)return res.status(403).json({error:"Entre na transmissão antes de consultar sinais."});
+ await pool.query("UPDATE live_participants SET last_seen_at=NOW() WHERE live_id=$1 AND user_id=$2",[req.params.id,req.user.id]);
  const after=Math.max(0,Number(req.query.after)||0);
  const {rows}=await pool.query("SELECT id,sender_id,payload FROM live_signals WHERE live_id=$1 AND recipient_id=$2 AND id>$3 ORDER BY id LIMIT 200",[req.params.id,req.user.id,after]);
  res.json({signals:rows});
