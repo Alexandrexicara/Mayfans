@@ -234,6 +234,53 @@ app.get("/api/calls/:id/signals",auth,asyncRoute(async(req,res)=>{
   res.json({signals:rows});
 }));
 
+
+app.get("/api/lives",auth,asyncRoute(async(req,res)=>{
+ const {rows}=await pool.query(`SELECT l.id,l.creator_id,l.title,l.description,l.visibility,l.started_at,u.display_name,
+  (SELECT COUNT(*)::int FROM live_participants p WHERE p.live_id=l.id) AS viewers
+  FROM live_sessions l JOIN users u ON u.id=l.creator_id WHERE l.status='live' AND (l.visibility='public' OR l.creator_id=$1 OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=l.creator_id AND s.subscriber_id=$1 AND s.status='active'))
+  ORDER BY l.started_at DESC LIMIT 50`,[req.user.id]);
+ res.json({lives:rows});
+}));
+app.post("/api/lives",auth,role("creator"),asyncRoute(async(req,res)=>{
+ const d=z.object({title:z.string().trim().min(3).max(160),description:z.string().max(1000).optional(),visibility:z.enum(["public","subscribers"]).default("subscribers")}).parse(req.body);
+ const {rows}=await pool.query("INSERT INTO live_sessions(creator_id,title,description,visibility) VALUES($1,$2,$3,$4) RETURNING id,creator_id,title,description,visibility,status,started_at",[req.user.id,d.title,d.description||"",d.visibility]);
+ await pool.query("INSERT INTO live_participants(live_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING",[rows[0].id,req.user.id]);
+ res.status(201).json({live:rows[0]});
+}));
+app.post("/api/lives/:id/join",auth,asyncRoute(async(req,res)=>{
+ const {rows}=await pool.query("SELECT * FROM live_sessions WHERE id=$1 AND status='live'",[req.params.id]);
+ const live=rows[0]; if(!live)return res.status(404).json({error:"Transmissão não encontrada ou encerrada."});
+ if(live.creator_id!==req.user.id && live.visibility!=="public" && !(await isMember(live.creator_id,req.user.id)))return res.status(403).json({error:"Assinatura ativa necessária para assistir."});
+ await pool.query("INSERT INTO live_participants(live_id,user_id) VALUES($1,$2) ON CONFLICT(live_id,user_id) DO UPDATE SET last_seen_at=NOW()",[live.id,req.user.id]);
+ res.json({live:{id:live.id,creatorId:live.creator_id,title:live.title,visibility:live.visibility}});
+}));
+app.post("/api/lives/:id/signals",auth,asyncRoute(async(req,res)=>{
+ const member=await pool.query("SELECT 1 FROM live_participants WHERE live_id=$1 AND user_id=$2",[req.params.id,req.user.id]);
+ if(!member.rowCount)return res.status(403).json({error:"Entre na transmissão antes de conectar."});
+ const d=z.object({recipientId:z.string().uuid(),payload:z.record(z.any())}).parse(req.body);
+ const target=await pool.query("SELECT 1 FROM live_participants WHERE live_id=$1 AND user_id=$2",[req.params.id,d.recipientId]);
+ if(!target.rowCount)return res.status(404).json({error:"Participante não encontrado na transmissão."});
+ const {rows}=await pool.query("INSERT INTO live_signals(live_id,sender_id,recipient_id,payload) VALUES($1,$2,$3,$4) RETURNING id",[req.params.id,req.user.id,d.recipientId,JSON.stringify(d.payload)]);
+ res.status(201).json({signal:rows[0]});
+}));
+app.get("/api/lives/:id/signals",auth,asyncRoute(async(req,res)=>{
+ const member=await pool.query("SELECT 1 FROM live_participants WHERE live_id=$1 AND user_id=$2",[req.params.id,req.user.id]);
+ if(!member.rowCount)return res.status(403).json({error:"Entre na transmissão antes de consultar sinais."});
+ const after=Math.max(0,Number(req.query.after)||0);
+ const {rows}=await pool.query("SELECT id,sender_id,payload FROM live_signals WHERE live_id=$1 AND recipient_id=$2 AND id>$3 ORDER BY id LIMIT 200",[req.params.id,req.user.id,after]);
+ res.json({signals:rows});
+}));
+app.post("/api/lives/:id/leave",auth,asyncRoute(async(req,res)=>{
+ await pool.query("DELETE FROM live_participants WHERE live_id=$1 AND user_id=$2",[req.params.id,req.user.id]);
+ res.json({left:true});
+}));
+app.patch("/api/lives/:id/end",auth,role("creator"),asyncRoute(async(req,res)=>{
+ const q=await pool.query("UPDATE live_sessions SET status='ended',ended_at=NOW() WHERE id=$1 AND creator_id=$2 AND status='live'",[req.params.id,req.user.id]);
+ if(!q.rowCount)return res.status(404).json({error:"Transmissão ativa não encontrada."});
+ res.json({ended:true});
+}));
+
 app.use((err,_req,res,_next)=>{
   if (err instanceof z.ZodError) return res.status(400).json({error:"Dados inválidos.",details:err.issues.map(i=>({field:i.path.join("."),message:i.message}))});
   console.error(err);
