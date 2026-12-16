@@ -41,4 +41,59 @@ async function messages(){
  shell('<section class="dashboard"><span class="eyebrow">Comunidade</span><h1>Mensagens privadas</h1><p>Converse com criadores ou assinantes com acesso ativo.</p><div class="panel"><label>Conversa<select id="message-peer"><option value="">Carregando contatos…</option></select></label><div id="message-thread" class="message-thread">Selecione uma conversa.</div><form id="message-form" class="message-compose"><label>Mensagem<textarea name="body" maxlength="5000" required placeholder="Escreva sua mensagem…"></textarea></label><button class="btn primary">Enviar mensagem</button></form></div></section>');
  try{const d=state.user.role==='creator'?await api('/creator/subscribers'):await api('/creators');const people=state.user.role==='creator'?d.subscribers:d.creators;$('#message-peer').innerHTML='<option value="">Selecione um contato</option>'+people.map(p=>'<option value="'+p.id+'">'+esc(p.display_name)+'</option>').join('');const load=async()=>{const id=$('#message-peer').value;if(!id){$('#message-thread').textContent='Selecione uma conversa.';return}try{const r=await api('/messages/'+id);$('#message-thread').innerHTML=r.messages.map(m=>'<div class="message-bubble '+(m.sender_id===state.user.id?'mine':'')+'"><p>'+esc(m.body)+'</p><small>'+new Date(m.created_at).toLocaleString('pt-BR')+'</small></div>').join('')||'Ainda não há mensagens.';$('#message-thread').scrollTop=$('#message-thread').scrollHeight}catch(e){$('#message-thread').textContent=e.message}};$('#message-peer').onchange=load;$('#message-form').onsubmit=async e=>{e.preventDefault();const id=$('#message-peer').value;if(!id)return notice('Selecione um contato.',true);const f=new FormData(e.target);try{await api('/messages/'+id,{method:'POST',body:JSON.stringify({body:f.get('body')})});e.target.reset();load()}catch(x){notice(x.message,true)}}}catch(e){$('#message-peer').innerHTML='<option>'+esc(e.message)+'</option>'}
 }
-\nif(state.token){api("/me").then(d=>{state.user=d.user;localStorage.setItem("myfans_user",JSON.stringify(d.user));go("home")}).catch(logout)}else go("home");
+\n
+let activeCallPC=null,activeCallStream=null,activeCallTimer=null,activeCallId=null;
+async function calls(){
+ if(!state.user)return login();
+ shell('<section class="dashboard"><span class="eyebrow">Conexão privada</span><h1>Chamadas de vídeo</h1><p>Chamadas individuais entre criadores e assinantes com assinatura ativa. Permita o acesso à câmera e ao microfone quando solicitado.</p><div class="panel">'+(state.user.role==='fan'?'<label>Escolha o criador<select id="call-creator"><option value="">Carregando criadores…</option></select></label><button class="btn primary" id="request-call">Solicitar chamada</button>':'<p>Solicitações e chamadas da sua comunidade.</p>')+'<div id="call-list">Carregando chamadas…</div></div><div id="call-stage"></div></section>');
+ const refresh=async()=>{try{const d=await api('/calls');$('#call-list').innerHTML=d.calls.length?d.calls.map(x=>'<article class="feed-line"><b>'+esc(x.other_name)+'</b><small>'+esc(x.status)+'</small> '+(state.user.role==='creator'&&x.status==='requested'?'<button class="btn primary" data-accept-call="'+x.id+'">Aceitar</button>':'<button class="btn outline" data-open-call="'+x.id+'">Abrir chamada</button>')+'</article>').join(''):'Nenhuma chamada no momento.';document.querySelectorAll('[data-accept-call]').forEach(b=>b.onclick=async()=>{try{await api('/calls/'+b.dataset.acceptCall,{method:'PATCH',body:JSON.stringify({status:'accepted'})});await refresh();openCall(b.dataset.acceptCall,false)}catch(e){notice(e.message,true)}});document.querySelectorAll('[data-open-call]').forEach(b=>b.onclick=()=>openCall(b.dataset.openCall,state.user.role==='fan'))}catch(e){$('#call-list').textContent=e.message}};
+ if(state.user.role==='fan'){try{const d=await api('/creators');$('#call-creator').innerHTML='<option value="">Selecione</option>'+d.creators.map(x=>'<option value="'+x.id+'">'+esc(x.display_name)+'</option>').join('');$('#request-call').onclick=async()=>{const creatorId=$('#call-creator').value;if(!creatorId)return notice('Selecione um criador.',true);try{const d=await api('/calls',{method:'POST',body:JSON.stringify({creatorId})});notice('Solicitação enviada. Aguardando o criador aceitar.');openCall(d.call.id,true);refresh()}catch(e){notice(e.message,true)}}}catch(e){$('#call-creator').innerHTML='<option>'+esc(e.message)+'</option>'}}
+ await refresh();
+}
+async function closeActiveCall(sendEnd=true){
+ if(activeCallTimer){clearInterval(activeCallTimer);activeCallTimer=null}
+ if(activeCallStream){activeCallStream.getTracks().forEach(t=>t.stop());activeCallStream=null}
+ if(activeCallPC){activeCallPC.close();activeCallPC=null}
+ const id=activeCallId;activeCallId=null;
+ if(sendEnd&&id){try{await api('/calls/'+id,{method:'PATCH',body:JSON.stringify({status:'ended'})})}catch{}}
+ const stage=$('#call-stage');if(stage)stage.innerHTML='<p class="muted">Chamada encerrada.</p>';
+}
+async function openCall(callId,initiator){
+ if(activeCallId&&activeCallId!==callId)await closeActiveCall();
+ activeCallId=callId;
+ $('#call-stage').innerHTML='<div class="panel call-stage"><h2>Chamada privada</h2><div class="video-grid"><div><video id="local-video" autoplay muted playsinline></video><small>Você</small></div><div><video id="remote-video" autoplay playsinline></video><small>Outro participante</small></div></div><p id="call-status" class="muted">Preparando câmera e microfone…</p><div class="call-controls"><button class="btn outline" id="toggle-mic">Desligar microfone</button><button class="btn outline" id="toggle-camera">Desligar câmera</button><button class="btn primary" id="hangup-call">Encerrar chamada</button></div></div>';
+ $('#hangup-call').onclick=()=>closeActiveCall(true);
+ try{
+  const config=await api('/calls/ice-config');
+  activeCallPC=new RTCPeerConnection({iceServers:config.iceServers});
+  activeCallStream=await navigator.mediaDevices.getUserMedia({audio:true,video:true});
+  $('#local-video').srcObject=activeCallStream;
+  activeCallStream.getTracks().forEach(track=>activeCallPC.addTrack(track,activeCallStream));
+  activeCallPC.ontrack=e=>{const v=$('#remote-video');if(v)v.srcObject=e.streams[0]};
+  activeCallPC.onicecandidate=e=>{if(e.candidate&&activeCallId===callId)api('/calls/'+callId+'/signals',{method:'POST',body:JSON.stringify({payload:{type:'candidate',candidate:e.candidate.toJSON()}})}).catch(err=>notice(err.message,true))};
+  let lastSignal=0,remoteReady=false,queued=[],offerSent=false;
+  const drain=async()=>{while(queued.length){const candidate=queued.shift();try{await activeCallPC.addIceCandidate(new RTCIceCandidate(candidate))}catch{}}};
+  $('#toggle-mic').onclick=()=>{const t=activeCallStream.getAudioTracks()[0];if(t){t.enabled=!t.enabled;$('#toggle-mic').textContent=t.enabled?'Desligar microfone':'Ligar microfone'}};
+  $('#toggle-camera').onclick=()=>{const t=activeCallStream.getVideoTracks()[0];if(t){t.enabled=!t.enabled;$('#toggle-camera').textContent=t.enabled?'Desligar câmera':'Ligar câmera'}};
+  const poll=async()=>{
+   if(activeCallId!==callId)return;
+   try{
+    const stateCall=await api('/calls/'+callId);
+    if(['ended','rejected'].includes(stateCall.call.status)){await closeActiveCall(false);return}
+    if(initiator&&stateCall.call.status==='accepted'&&!offerSent){offerSent=true;const offer=await activeCallPC.createOffer();await activeCallPC.setLocalDescription(offer);await api('/calls/'+callId+'/signals',{method:'POST',body:JSON.stringify({payload:{type:'offer',description:activeCallPC.localDescription}})});$('#call-status').textContent='Chamando o criador…'}
+    const result=await api('/calls/'+callId+'/signals?after='+lastSignal);
+    for(const item of result.signals){lastSignal=Math.max(lastSignal,Number(item.id));const p=item.payload||{};
+     if(p.type==='offer'&&!initiator){await activeCallPC.setRemoteDescription(new RTCSessionDescription(p.description));remoteReady=true;await drain();const answer=await activeCallPC.createAnswer();await activeCallPC.setLocalDescription(answer);await api('/calls/'+callId+'/signals',{method:'POST',body:JSON.stringify({payload:{type:'answer',description:activeCallPC.localDescription}})});$('#call-status').textContent='Conectando vídeo…'}
+     else if(p.type==='answer'&&initiator){await activeCallPC.setRemoteDescription(new RTCSessionDescription(p.description));remoteReady=true;await drain();$('#call-status').textContent='Chamada conectada.'}
+     else if(p.type==='candidate'&&p.candidate){if(remoteReady)await activeCallPC.addIceCandidate(new RTCIceCandidate(p.candidate));else queued.push(p.candidate)}
+    }
+    if(activeCallPC.connectionState==='connected')$('#call-status').textContent='Chamada conectada.';
+    if(['failed','disconnected'].includes(activeCallPC.connectionState))$('#call-status').textContent='Conexão instável. Verifique a rede ou a configuração TURN.';
+   }catch(e){const status=$('#call-status');if(status)status.textContent=e.message}
+  };
+  await poll();activeCallTimer=setInterval(poll,1200);
+  $('#call-status').textContent=initiator?'Aguardando o criador aceitar…':'Aguardando o participante iniciar a chamada…';
+ }catch(e){$('#call-status').textContent=e.name==='NotAllowedError'?'Permita o acesso à câmera e ao microfone no navegador.':e.message;notice(e.message,true)}
+}
+
+if(state.token){api("/me").then(d=>{state.user=d.user;localStorage.setItem("myfans_user",JSON.stringify(d.user));go("home")}).catch(logout)}else go("home");
