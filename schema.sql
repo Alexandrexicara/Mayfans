@@ -185,3 +185,17 @@ ALTER TABLE payment_transactions DROP CONSTRAINT IF EXISTS payment_transactions_
 ALTER TABLE payment_transactions ADD CONSTRAINT payment_transactions_payment_method_check CHECK(payment_method IN ('pix','card','pix_or_card'));
 
 ALTER TABLE mercadopago_oauth_states ADD COLUMN IF NOT EXISTS code_verifier_enc TEXT;
+
+CREATE TABLE IF NOT EXISTS site_promotions (
+ id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+ media_asset_id UUID NOT NULL REFERENCES media_assets(id) ON DELETE RESTRICT,
+ title VARCHAR(160) NOT NULL,
+ description VARCHAR(500) NOT NULL DEFAULT '',
+ placement VARCHAR(24) NOT NULL CHECK(placement IN ('header','hero','sidebar_left','sidebar_right','footer')),
+ link_url TEXT,
+ is_active BOOLEAN NOT NULL DEFAULT TRUE,
+ sort_order INTEGER NOT NULL DEFAULT 0,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS site_promotions_active_idx ON site_promotions(is_active,placement,sort_order,created_at DESC);
