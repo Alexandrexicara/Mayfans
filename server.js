@@ -6,9 +6,11 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const { Pool } = require("pg");
 const { z } = require("zod");
+const { v2: cloudinary } = require("cloudinary");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+cloudinary.config({ cloud_name:process.env.CLOUDINARY_CLOUD_NAME,api_key:process.env.CLOUDINARY_API_KEY,api_secret:process.env.CLOUDINARY_API_SECRET });
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.DATABASE_SSL === "false" ? false : { rejectUnauthorized: false } });
 app.set("trust proxy", 1);
 app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
@@ -83,14 +85,16 @@ app.get("/api/posts", asyncRoute(async (req,res) => {
   const userId = req.headers.authorization ? (()=>{try{return jwt.verify(req.headers.authorization.replace(/^Bearer\s+/i,""),process.env.JWT_SECRET).sub}catch{return null}})() : null;
   const { rows } = await pool.query(`SELECT p.id,p.caption,p.visibility,p.created_at,u.display_name,cp.slug,
     CASE WHEN p.visibility='public' OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=p.creator_id AND s.subscriber_id=$1 AND s.status='active') OR p.creator_id=$1 THEN p.media_url ELSE NULL END AS media_url,
+    CASE WHEN p.visibility='public' OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=p.creator_id AND s.subscriber_id=$1 AND s.status='active') OR p.creator_id=$1 THEN p.media_asset_id ELSE NULL END AS media_asset_id,
     CASE WHEN p.visibility='public' OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=p.creator_id AND s.subscriber_id=$1 AND s.status='active') OR p.creator_id=$1 THEN true ELSE false END AS can_view
     FROM posts p JOIN users u ON u.id=p.creator_id JOIN creator_profiles cp ON cp.user_id=u.id
     WHERE p.status='published' ORDER BY p.created_at DESC LIMIT 50`,[userId]);
   res.json({posts:rows});
 }));
 app.post("/api/posts", auth, role("creator"), asyncRoute(async (req,res) => {
-  const data=z.object({ caption:z.string().trim().min(1).max(3000), visibility:z.enum(["public","subscribers"]), mediaUrl:z.string().url().max(2000).optional() }).parse(req.body);
-  const { rows }=await pool.query("INSERT INTO posts(creator_id,caption,visibility,media_url) VALUES($1,$2,$3,$4) RETURNING id,caption,visibility,created_at",[req.user.id,data.caption,data.visibility,data.mediaUrl||null]);
+  const data=z.object({ caption:z.string().trim().min(1).max(3000), visibility:z.enum(["public","subscribers"]), mediaUrl:z.string().url().max(2000).optional(),mediaAssetId:z.string().uuid().optional() }).parse(req.body);
+  if(data.mediaAssetId){const asset=await pool.query("SELECT id FROM media_assets WHERE id=$1 AND owner_id=$2",[data.mediaAssetId,req.user.id]);if(!asset.rowCount)return res.status(403).json({error:"Arquivo não pertence a este criador."});}
+  const { rows }=await pool.query("INSERT INTO posts(creator_id,caption,visibility,media_url,media_asset_id) VALUES($1,$2,$3,$4,$5) RETURNING id,caption,visibility,created_at,media_asset_id",[req.user.id,data.caption,data.visibility,data.mediaUrl||null,data.mediaAssetId||null]);
   res.status(201).json({post:rows[0]});
 }));
 app.post("/api/subscriptions/request", auth, role("fan"), asyncRoute(async (req,res) => {
@@ -175,9 +179,10 @@ app.post("/api/media/sign",auth,role("creator"),asyncRoute(async(req,res)=>{
   if(!cloudinaryReady()) return res.status(503).json({error:"Cloudinary ainda não foi configurado no Render."});
   const d=z.object({resourceType:z.enum(["image","video"]).default("image")}).parse(req.body||{});
   const timestamp=Math.floor(Date.now()/1000), folder="myfans/"+req.user.id;
-  const params="folder="+folder+"&timestamp="+timestamp;
+  const deliveryType="authenticated";
+  const params="folder="+folder+"&timestamp="+timestamp+"&type="+deliveryType;
   const signature=crypto.createHash("sha1").update(params+process.env.CLOUDINARY_API_SECRET).digest("hex");
-  res.json({cloudName:process.env.CLOUDINARY_CLOUD_NAME,apiKey:process.env.CLOUDINARY_API_KEY,timestamp,folder,resourceType:d.resourceType,signature});
+  res.json({cloudName:process.env.CLOUDINARY_CLOUD_NAME,apiKey:process.env.CLOUDINARY_API_KEY,timestamp,folder,resourceType:d.resourceType,deliveryType,signature});
 }));
 app.post("/api/media/complete",auth,role("creator"),asyncRoute(async(req,res)=>{
   if(!cloudinaryReady()) return res.status(503).json({error:"Cloudinary ainda não foi configurado."});
@@ -186,7 +191,17 @@ app.post("/api/media/complete",auth,role("creator"),asyncRoute(async(req,res)=>{
   if(!crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(d.signature))) return res.status(400).json({error:"Assinatura de mídia inválida."});
   if(!d.publicId.startsWith("myfans/"+req.user.id+"/")) return res.status(403).json({error:"Arquivo não pertence a este criador."});
   const {rows}=await pool.query("INSERT INTO media_assets(owner_id,public_id,secure_url,resource_type) VALUES($1,$2,$3,$4) RETURNING id,public_id,secure_url,resource_type,created_at",[req.user.id,d.publicId,d.secureUrl,d.resourceType]);
-  res.status(201).json({asset:rows[0]});
+  res.status(201).json({asset:{id:rows[0].id,resourceType:rows[0].resource_type,createdAt:rows[0].created_at}});
+}));
+app.get("/api/media/:id/delivery",auth,asyncRoute(async(req,res)=>{
+ if(!process.env.CLOUDINARY_AUTH_TOKEN_KEY)return res.status(503).json({error:"Configure CLOUDINARY_AUTH_TOKEN_KEY para liberar mídia privada com validade curta."});
+ const {rows}=await pool.query("SELECT ma.id,ma.owner_id,ma.public_id,ma.resource_type,p.creator_id,p.visibility FROM media_assets ma LEFT JOIN posts p ON p.media_asset_id=ma.id AND p.status='published' WHERE ma.id=$1",[req.params.id]);
+ const asset=rows[0];if(!asset)return res.status(404).json({error:"Mídia não encontrada."});
+ let allowed=asset.owner_id===req.user.id;
+ if(!allowed&&asset.creator_id){allowed=asset.visibility==="public"||(asset.visibility==="subscribers"&&await isMember(asset.creator_id,req.user.id));}
+ if(!allowed)return res.status(403).json({error:"Você não tem acesso a esta mídia."});
+ const url=cloudinary.url(asset.public_id,{secure:true,sign_url:true,type:"authenticated",resource_type:asset.resource_type,auth_token:{key:process.env.CLOUDINARY_AUTH_TOKEN_KEY,duration:300}});
+ res.json({url,expiresIn:300});
 }));
 app.post("/api/calls",auth,asyncRoute(async(req,res)=>{
   const d=z.object({creatorId:z.string().uuid()}).parse(req.body);
