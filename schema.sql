@@ -180,3 +180,6 @@ ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS platform_payment_status VARCH
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS creator_payment_status VARCHAR(20) NOT NULL DEFAULT 'pending';
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS platform_payment_transaction_id UUID;
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS creator_payment_transaction_id UUID;
+
+ALTER TABLE payment_transactions DROP CONSTRAINT IF EXISTS payment_transactions_payment_method_check;
+ALTER TABLE payment_transactions ADD CONSTRAINT payment_transactions_payment_method_check CHECK(payment_method IN ('pix','card','pix_or_card'));
