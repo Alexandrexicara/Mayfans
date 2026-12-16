@@ -252,8 +252,15 @@ app.post("/api/lives/:id/join",auth,asyncRoute(async(req,res)=>{
  const {rows}=await pool.query("SELECT * FROM live_sessions WHERE id=$1 AND status='live'",[req.params.id]);
  const live=rows[0]; if(!live)return res.status(404).json({error:"Transmissão não encontrada ou encerrada."});
  if(live.creator_id!==req.user.id && live.visibility!=="public" && !(await isMember(live.creator_id,req.user.id)))return res.status(403).json({error:"Assinatura ativa necessária para assistir."});
+ const count=await pool.query("SELECT COUNT(*)::int AS n FROM live_participants WHERE live_id=$1",[live.id]); if(live.creator_id!==req.user.id && count.rows[0].n>=6)return res.status(409).json({error:"Esta transmissão atingiu o limite de 5 espectadores simultâneos."});
  await pool.query("INSERT INTO live_participants(live_id,user_id) VALUES($1,$2) ON CONFLICT(live_id,user_id) DO UPDATE SET last_seen_at=NOW()",[live.id,req.user.id]);
  res.json({live:{id:live.id,creatorId:live.creator_id,title:live.title,visibility:live.visibility}});
+}));
+app.get("/api/lives/:id/participants",auth,role("creator"),asyncRoute(async(req,res)=>{
+ const owner=await pool.query("SELECT 1 FROM live_sessions WHERE id=$1 AND creator_id=$2 AND status='live'",[req.params.id,req.user.id]);
+ if(!owner.rowCount)return res.status(404).json({error:"Transmissão ativa não encontrada."});
+ const {rows}=await pool.query("SELECT p.user_id,u.display_name FROM live_participants p JOIN users u ON u.id=p.user_id WHERE p.live_id=$1 AND p.user_id<>$2",[req.params.id,req.user.id]);
+ res.json({participants:rows});
 }));
 app.post("/api/lives/:id/signals",auth,asyncRoute(async(req,res)=>{
  const member=await pool.query("SELECT 1 FROM live_participants WHERE live_id=$1 AND user_id=$2",[req.params.id,req.user.id]);
