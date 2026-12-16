@@ -127,6 +127,10 @@ const isMember = async (creatorId, fanId) => {
   return q.rowCount>0;
 };
 const cloudinaryReady = () => Boolean(process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET);
+app.get("/api/creator/subscribers",auth,role("creator"),asyncRoute(async(req,res)=>{
+ const {rows}=await pool.query("SELECT u.id,u.display_name,u.email FROM subscriptions s JOIN users u ON u.id=s.subscriber_id WHERE s.creator_id=$1 AND s.status='active' ORDER BY u.display_name",[req.user.id]);
+ res.json({subscribers:rows});
+}));
 app.get("/api/messages/:userId",auth,asyncRoute(async(req,res)=>{
   const other=req.params.userId;
   if(other===req.user.id) return res.status(400).json({error:"Conversa inválida."});
