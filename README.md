@@ -39,7 +39,8 @@ STUN público é usado como fallback inicial. TURN é recomendado para redes com
 ## Limitações que ainda precisam de configuração/validação
 - Cloudinary: configurar entrega autenticada e a chave de token; testar upload e links temporários. Não liberar conteúdo pago antes de validar que URLs sem autorização não abrem.
 - Chamadas/lives: testar em dois dispositivos e redes diferentes; configurar TURN. A live é P2P em malha, limitada a cinco espectadores e não substitui infraestrutura de streaming escalável/CDN.
-- Pagamentos: provedor ainda não selecionado. Pix, cartão, recorrência, webhooks assinados, comissões e saques não estão ativos. As tabelas de transação e saque são apenas a base de dados.
+- Mercado Pago: fluxo de assinatura em duas cobranças independentes — comissão da plataforma e, após confirmação, pagamento integral ao criador conectado por OAuth. O conteúdo só é liberado após webhook autenticado confirmar ambas as cobranças.
+- O checkout permite Pix e cartão na preferência do Mercado Pago. A recorrência automática, reembolsos administrativos e saques ainda não estão implementados; a cobrança de assinatura atual é por ciclo manual.
 - Moderação, denúncias, verificação documental de identidade/idade, notificações e revisão jurídica ainda precisam ser concluídas.
 
 ## Rotas principais adicionadas
@@ -51,3 +52,15 @@ STUN público é usado como fallback inicial. TURN é recomendado para redes com
 
 ## Publicação
 O Render executa `npm start`, que aplica `schema.sql` e verifica a sintaxe de `server.js` e `app.js` antes de iniciar. Confirmar o deploy e testar os fluxos reais antes de abrir ao público.
+
+
+## Mercado Pago — configuração obrigatória no Render
+- `MP_ACCESS_TOKEN`: token de produção da conta Mercado Pago da plataforma.
+- `MP_CLIENT_ID` e `MP_CLIENT_SECRET`: credenciais da aplicação Mercado Pago com OAuth para conectar contas de criadores.
+- `MP_REDIRECT_URI`: `https://mayfans.onrender.com/api/payments/mercadopago/oauth/callback` (deve coincidir exatamente com a URL cadastrada na aplicação Mercado Pago).
+- `MP_WEBHOOK_SECRET`: assinatura secreta de Webhooks da aplicação Mercado Pago.
+- `MP_TOKEN_ENCRYPTION_KEY`: segredo aleatório forte para criptografar tokens OAuth dos criadores no banco.
+- `PLATFORM_COMMISSION_PERCENT`: comissão percentual da plataforma (padrão 10).
+- `FRONTEND_URL`: `https://myfans-c6a5.netlify.app`; `BACKEND_URL`: `https://mayfans.onrender.com`.
+
+Rotas de pagamentos adicionadas: `GET /api/payments/config`, `GET /api/creator/mercadopago/connect`, `GET /api/creator/mercadopago/status`, `GET /api/payments/mercadopago/oauth/callback`, `POST /api/payments/subscriptions/checkout`, `POST /api/payments/subscriptions/:id/creator-checkout`, `GET /api/payments/subscriptions/:id` e `POST /api/payments/mercadopago/webhook`.
