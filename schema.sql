@@ -154,3 +154,5 @@ CREATE TABLE IF NOT EXISTS payment_webhook_events (
  processed_at TIMESTAMPTZ,
  UNIQUE(provider,event_id)
 );
+
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS media_asset_id UUID REFERENCES media_assets(id) ON DELETE SET NULL;
