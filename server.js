@@ -116,6 +116,38 @@ app.get("/api/admin/summary",auth,role("admin"),asyncRoute(async (_req,res)=>{
   ]);
   res.json({users:users.rows[0].total,creators:creators.rows[0].total,posts:posts.rows[0].total,pendingPayments:pending.rows[0].total});
 }));
+
+app.get("/api/site-promotions",asyncRoute(async(_req,res)=>{
+ const {rows}=await pool.query("SELECT p.id,p.title,p.description,p.placement,p.link_url,p.sort_order,m.public_id,m.resource_type FROM site_promotions p JOIN media_assets m ON m.id=p.media_asset_id WHERE p.is_active=TRUE ORDER BY p.sort_order ASC,p.created_at DESC");
+ res.json({promotions:rows.map(p=>({...p,media_url:cloudinaryReady()&&process.env.CLOUDINARY_AUTH_TOKEN_KEY?cloudinary.url(p.public_id,{secure:true,sign_url:true,type:"authenticated",resource_type:p.resource_type,auth_token:{key:process.env.CLOUDINARY_AUTH_TOKEN_KEY,duration:3600}}):null}))});
+}));
+app.get("/api/admin/promotions",auth,role("admin"),asyncRoute(async(_req,res)=>{
+ const {rows}=await pool.query("SELECT p.id,p.title,p.description,p.placement,p.link_url,p.is_active,p.sort_order,p.media_asset_id,m.resource_type,m.public_id FROM site_promotions p JOIN media_assets m ON m.id=p.media_asset_id ORDER BY p.created_at DESC");res.json({promotions:rows});
+}));
+app.post("/api/admin/promotions/media/sign",auth,role("admin"),asyncRoute(async(req,res)=>{
+ if(!cloudinaryReady())return res.status(503).json({error:"Configure o Cloudinary no Render antes de enviar imagens e vídeos."});
+ const d=z.object({resourceType:z.enum(["image","video"]).default("image")}).parse(req.body||{}),timestamp=Math.floor(Date.now()/1000),folder="myfans/site-promotions/"+req.user.id,deliveryType="authenticated",params="folder="+folder+"&timestamp="+timestamp+"&type="+deliveryType,signature=crypto.createHash("sha1").update(params+process.env.CLOUDINARY_API_SECRET).digest("hex");
+ res.json({cloudName:process.env.CLOUDINARY_CLOUD_NAME,apiKey:process.env.CLOUDINARY_API_KEY,timestamp,folder,resourceType:d.resourceType,deliveryType,signature});
+}));
+app.post("/api/admin/promotions/media/complete",auth,role("admin"),asyncRoute(async(req,res)=>{
+ if(!cloudinaryReady())return res.status(503).json({error:"Cloudinary não configurado."});
+ const d=z.object({publicId:z.string().min(1).max(500),secureUrl:z.string().url().max(2000),version:z.string().regex(/^\d+$/),signature:z.string().regex(/^[a-f0-9]{40}$/),resourceType:z.enum(["image","video"])}).parse(req.body),expected=crypto.createHash("sha1").update("public_id="+d.publicId+"&version="+d.version+process.env.CLOUDINARY_API_SECRET).digest("hex");
+ if(!crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(d.signature)))return res.status(400).json({error:"Assinatura de mídia inválida."});
+ if(!d.publicId.startsWith("myfans/site-promotions/"+req.user.id+"/"))return res.status(403).json({error:"Arquivo não pertence à administração."});
+ const {rows}=await pool.query("INSERT INTO media_assets(owner_id,public_id,secure_url,resource_type) VALUES($1,$2,$3,$4) RETURNING id,resource_type",[req.user.id,d.publicId,d.secureUrl,d.resourceType]);res.status(201).json({asset:{id:rows[0].id,resourceType:rows[0].resource_type}});
+}));
+app.post("/api/admin/promotions",auth,role("admin"),asyncRoute(async(req,res)=>{
+ const d=z.object({mediaAssetId:z.string().uuid(),title:z.string().trim().min(2).max(160),description:z.string().max(500).optional(),placement:z.enum(["header","hero","sidebar_left","sidebar_right","footer"]),linkUrl:z.string().url().max(2000).optional().or(z.literal("")),sortOrder:z.number().int().min(0).max(999).default(0)}).parse(req.body),asset=await pool.query("SELECT id FROM media_assets WHERE id=$1 AND owner_id=$2",[d.mediaAssetId,req.user.id]);
+ if(!asset.rowCount)return res.status(404).json({error:"Mídia administrativa não encontrada."});
+ const {rows}=await pool.query("INSERT INTO site_promotions(media_asset_id,title,description,placement,link_url,sort_order) VALUES($1,$2,$3,$4,$5,$6) RETURNING *",[d.mediaAssetId,d.title,d.description||"",d.placement,d.linkUrl||null,d.sortOrder]);res.status(201).json({promotion:rows[0]});
+}));
+app.patch("/api/admin/promotions/:id",auth,role("admin"),asyncRoute(async(req,res)=>{
+ const d=z.object({title:z.string().trim().min(2).max(160).optional(),description:z.string().max(500).optional(),placement:z.enum(["header","hero","sidebar_left","sidebar_right","footer"]).optional(),linkUrl:z.string().url().max(2000).nullable().optional(),isActive:z.boolean().optional(),sortOrder:z.number().int().min(0).max(999).optional()}).strict().parse(req.body),fields=[],values=[];
+ for(const [key,col] of [["title","title"],["description","description"],["placement","placement"],["linkUrl","link_url"],["isActive","is_active"],["sortOrder","sort_order"]])if(d[key]!==undefined){values.push(d[key]);fields.push(col+"=$"+values.length)}
+ if(!fields.length)return res.status(400).json({error:"Nenhuma alteração informada."});values.push(req.params.id);const q=await pool.query("UPDATE site_promotions SET "+fields.join(",")+",updated_at=NOW() WHERE id=$"+values.length+" RETURNING id",values);if(!q.rowCount)return res.status(404).json({error:"Divulgação não encontrada."});res.json({updated:true});
+}));
+app.delete("/api/admin/promotions/:id",auth,role("admin"),asyncRoute(async(req,res)=>{const q=await pool.query("DELETE FROM site_promotions WHERE id=$1 RETURNING id",[req.params.id]);if(!q.rowCount)return res.status(404).json({error:"Divulgação não encontrada."});res.json({deleted:true})}));
+
 app.post("/api/admin/bootstrap",rateLimit({windowMs:3600000,limit:5}),asyncRoute(async(req,res)=>{
   if (!process.env.ADMIN_BOOTSTRAP_TOKEN || req.headers["x-bootstrap-token"]!==process.env.ADMIN_BOOTSTRAP_TOKEN) return res.status(403).json({error:"Bootstrap não autorizado."});
   const d=z.object({email:z.string().email(),password:z.string().min(14).max(100),displayName:z.string().min(2).max(60)}).parse(req.body);
