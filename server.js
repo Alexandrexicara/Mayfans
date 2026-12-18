@@ -19,15 +19,18 @@ app.use(express.json({ limit: "1mb" }));
 app.use("/api/auth", rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false }));
 
 const asyncRoute = fn => (req,res,next) => Promise.resolve(fn(req,res,next)).catch(next);
+const identityUpload = multer({storage:multer.memoryStorage(),limits:{fileSize:8*1024*1024},fileFilter:(_req,file,cb)=>cb(null,["image/jpeg","image/png","image/webp"].includes(file.mimetype))});
 const tokenFor = user => jwt.sign({ sub: user.id, role: user.role }, process.env.JWT_SECRET, { expiresIn: "7d" });
 const auth = asyncRoute(async (req,res,next) => {
   const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
   if (!token) return res.status(401).json({ error: "Faça login para continuar." });
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
-    const { rows } = await pool.query("SELECT id,email,display_name,role,created_at FROM users WHERE id=$1", [payload.sub]);
+    const { rows } = await pool.query("SELECT id,email,display_name,role,created_at,verification_status FROM users WHERE id=$1", [payload.sub]);
     if (!rows[0]) return res.status(401).json({ error: "Sessão inválida." });
-    req.user = rows[0]; next();
+    req.user = rows[0];
+    if (rows[0].role !== "admin" && rows[0].verification_status !== "approved" && !["/api/me","/api/identity/status","/api/identity/submit"].includes(req.path)) return res.status(403).json({error:"Identidade pendente. Conclua a verificação para acessar o MyFans.",verificationStatus:rows[0].verification_status});
+    next();
   } catch { return res.status(401).json({ error: "Sessão inválida ou expirada." }); }
 });
 const role = name => (req,res,next) => req.user.role === name ? next() : res.status(403).json({ error: "Acesso não autorizado." });
@@ -44,19 +47,19 @@ app.post("/api/auth/register", asyncRoute(async (req,res) => {
   if (Number.isNaN(birth.getTime()) || birth > cutoff) return res.status(400).json({ error: "A plataforma exige idade mínima de 18 anos." });
   const passwordHash = await bcrypt.hash(data.password, 12);
   try {
-    const { rows } = await pool.query("INSERT INTO users(email,password_hash,display_name,role,birth_date,terms_accepted_at) VALUES($1,$2,$3,$4,$5,NOW()) RETURNING id,email,display_name,role,created_at", [data.email.toLowerCase(),passwordHash,data.displayName,data.role,data.birthDate]);
+    const { rows } = await pool.query("INSERT INTO users(email,password_hash,display_name,role,birth_date,terms_accepted_at,verification_status) VALUES($1,$2,$3,$4,$5,NOW(),'pending') RETURNING id,email,display_name,role,created_at,verification_status", [data.email.toLowerCase(),passwordHash,data.displayName,data.role,data.birthDate]);
     const user=rows[0];
     if (user.role === "creator") await pool.query("INSERT INTO creator_profiles(user_id,slug,bio) VALUES($1,$2,'')", [user.id, user.display_name.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"") + "-" + user.id.slice(0,6)]);
-    res.status(201).json({ user, token: tokenFor(user) });
+    res.status(201).json({ user, token: tokenFor(user), verificationRequired:true });
   } catch (e) { if (e.code === "23505") return res.status(409).json({ error: "Este e-mail já está cadastrado." }); throw e; }
 }));
 
 app.post("/api/auth/login", asyncRoute(async (req,res) => {
   const data = z.object({ email:z.string().email(), password:z.string().min(1) }).parse(req.body);
-  const { rows } = await pool.query("SELECT id,email,password_hash,display_name,role,created_at FROM users WHERE email=$1", [data.email.toLowerCase()]);
+  const { rows } = await pool.query("SELECT id,email,password_hash,display_name,role,created_at,verification_status FROM users WHERE email=$1", [data.email.toLowerCase()]);
   if (!rows[0] || !(await bcrypt.compare(data.password, rows[0].password_hash))) return res.status(401).json({ error: "E-mail ou senha incorretos." });
   const { password_hash, ...user } = rows[0];
-  res.json({ user, token: tokenFor(user) });
+  res.json({ user, token: tokenFor(user), verificationRequired:user.verification_status!=="approved" });
 }));
 app.get("/api/me", auth, (req,res) => res.json({ user:req.user }));
 
@@ -158,6 +161,7 @@ app.post("/api/admin/bootstrap",rateLimit({windowMs:3600000,limit:5}),asyncRoute
 }));
 
 const crypto = require("crypto");
+const multer = require("multer");
 const isMember = async (creatorId, fanId) => {
   const q=await pool.query("SELECT 1 FROM subscriptions WHERE creator_id=$1 AND subscriber_id=$2 AND status='active' LIMIT 1",[creatorId,fanId]);
   return q.rowCount>0;
