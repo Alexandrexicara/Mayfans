@@ -301,7 +301,8 @@ app.get("/api/calls/:id/signals",auth,asyncRoute(async(req,res)=>{
 
 app.get("/api/lives",auth,asyncRoute(async(req,res)=>{
  const {rows}=await pool.query(`SELECT l.id,l.creator_id,l.title,l.description,l.visibility,l.ticket_price_cents,l.started_at,u.display_name,
-  (SELECT COUNT(*)::int FROM live_participants p WHERE p.live_id=l.id AND p.last_seen_at>NOW()-INTERVAL '2 minutes') AS viewers
+  (SELECT COUNT(*)::int FROM live_participants p WHERE p.live_id=l.id AND p.last_seen_at>NOW()-INTERVAL '2 minutes') AS viewers,
+   EXISTS(SELECT 1 FROM content_purchases cpur WHERE cpur.live_id=l.id AND cpur.buyer_id=$1 AND cpur.status='paid') AS has_ticket
   FROM live_sessions l JOIN users u ON u.id=l.creator_id WHERE l.status='live' AND (l.visibility='public' OR l.creator_id=$1 OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=l.creator_id AND s.subscriber_id=$1 AND s.status='active'))
   ORDER BY l.started_at DESC LIMIT 50`,[req.user.id]);
  res.json({lives:rows});
