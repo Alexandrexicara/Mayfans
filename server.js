@@ -88,7 +88,7 @@ app.post("/api/profile/avatar/complete",auth,asyncRoute(async(req,res)=>{
  const expected=crypto.createHash("sha1").update("public_id="+d.publicId+"&version="+d.version+process.env.CLOUDINARY_API_SECRET).digest("hex");
  if(!crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(d.signature)))return res.status(400).json({error:"Assinatura de imagem inválida."});
  if(!d.publicId.startsWith("myfans/"+req.user.id+"/avatar/"))return res.status(403).json({error:"Imagem não pertence a esta conta."});
- const {rows}=await pool.query("UPDATE users SET avatar_url=$1 WHERE id=$2 RETURNING avatar_url",[d.secureUrl]);if(req.user.role==="creator")await pool.query("UPDATE creator_profiles SET avatar_url=$1,updated_at=NOW() WHERE user_id=$2",[d.secureUrl,req.user.id]);res.json({avatarUrl:rows[0].avatar_url});
+ const {rows}=await pool.query("UPDATE users SET avatar_url=$1,avatar_public_id=$2 WHERE id=$3 RETURNING avatar_url",[d.secureUrl,d.publicId,req.user.id]);if(req.user.role==="creator")await pool.query("UPDATE creator_profiles SET avatar_url=$1,updated_at=NOW() WHERE user_id=$2",[d.secureUrl,req.user.id]);res.json({avatarUrl:rows[0].avatar_url});
 }));
 
 
@@ -171,12 +171,13 @@ app.delete("/api/admin/users/:id",auth,role("admin"),asyncRoute(async(req,res)=>
   await client.query("BEGIN");
   const found=await client.query("SELECT id,role FROM users WHERE id=$1 FOR UPDATE",[req.params.id]);
   if(!found.rowCount||found.rows[0].role==="admin"){await client.query("ROLLBACK");return res.status(404).json({error:"Conta não encontrada ou protegida."});}
+  const cloudAssets=await client.query("SELECT public_id,resource_type,CASE WHEN is_public_preview THEN 'upload' ELSE 'authenticated' END AS delivery_type FROM media_assets WHERE owner_id=$1 UNION ALL SELECT document_public_id,'image','authenticated' FROM identity_reviews WHERE user_id=$1 UNION ALL SELECT avatar_public_id,'image','upload' FROM users WHERE id=$1 AND avatar_public_id IS NOT NULL",[req.params.id]);
   const financial=await client.query("SELECT COALESCE((SELECT jsonb_agg(to_jsonb(t)-'user_id') FROM payment_transactions t WHERE t.user_id=$1 OR t.creator_id=$1),'[]'::jsonb) AS transactions,COALESCE((SELECT jsonb_agg(jsonb_build_object('amount_cents',p.amount_cents,'status',p.status,'created_at',p.created_at)) FROM payout_requests p WHERE p.creator_id=$1),'[]'::jsonb) AS payouts,COALESCE((SELECT jsonb_agg(jsonb_build_object('amount_cents',c.amount_cents,'commission_cents',c.commission_cents,'status',c.status,'created_at',c.created_at)) FROM content_purchases c WHERE c.buyer_id=$1 OR c.creator_id=$1),'[]'::jsonb) AS purchases",[req.params.id]);
   await client.query("INSERT INTO deleted_account_audit(former_user_id,former_role,financial_records) VALUES($1,$2,$3::jsonb)",[req.params.id,found.rows[0].role,JSON.stringify(financial.rows[0])]);
   await client.query("DELETE FROM content_purchases WHERE buyer_id=$1 OR creator_id=$1",[req.params.id]);
   await client.query("DELETE FROM site_promotions WHERE media_asset_id IN (SELECT id FROM media_assets WHERE owner_id=$1)",[req.params.id]);
   await client.query("DELETE FROM users WHERE id=$1",[req.params.id]);
-  await client.query("COMMIT");res.json({deleted:true,message:"Conta excluída definitivamente. O histórico financeiro essencial foi arquivado sem os dados do perfil."});
+  await client.query("COMMIT");if(cloudinaryReady())await Promise.allSettled(cloudAssets.rows.map(a=>cloudinary.uploader.destroy(a.public_id,{resource_type:a.resource_type,type:a.delivery_type})));res.json({deleted:true,message:"Conta excluída definitivamente. Mídias e documentos foram enviados para remoção, e o histórico financeiro essencial foi arquivado."});
  }catch(e){await client.query("ROLLBACK");throw e;}finally{client.release();}
 }));
 
