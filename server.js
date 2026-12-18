@@ -27,7 +27,7 @@ const auth = asyncRoute(async (req,res,next) => {
   if (!token) return res.status(401).json({ error: "Faça login para continuar." });
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
-    const { rows } = await pool.query("SELECT id,email,display_name,role,status,created_at,verification_status,admin_access_granted FROM users WHERE id=$1", [payload.sub]);
+    const { rows } = await pool.query("SELECT id,email,display_name,avatar_url,role,status,created_at,verification_status,admin_access_granted FROM users WHERE id=$1", [payload.sub]);
     if (!rows[0]) return res.status(401).json({ error: "Sessão inválida." });
     req.user = rows[0];
     if (rows[0].status !== "active") return res.status(403).json({error:"Esta conta está suspensa. Contate a administração."});
@@ -65,6 +65,32 @@ app.post("/api/auth/login", asyncRoute(async (req,res) => {
   res.json({ user, token: tokenFor(user), verificationRequired:user.verification_status!=="approved" });
 }));
 app.get("/api/me", auth, (req,res) => res.json({ user:req.user }));
+
+app.patch("/api/profile",auth,asyncRoute(async(req,res)=>{
+ const d=z.object({displayName:z.string().trim().min(2).max(60),email:z.string().email().max(254)}).strict().parse(req.body);
+ try{const {rows}=await pool.query("UPDATE users SET display_name=$1,email=$2 WHERE id=$3 RETURNING id,email,display_name,avatar_url,role,status,created_at,verification_status,admin_access_granted",[d.displayName,d.email.toLowerCase(),req.user.id]);res.json({user:rows[0],token:tokenFor(rows[0])});}
+ catch(e){if(e.code==="23505")return res.status(409).json({error:"Este e-mail já está em uso."});throw e;}
+}));
+app.patch("/api/profile/password",auth,asyncRoute(async(req,res)=>{
+ const d=z.object({currentPassword:z.string().min(1),newPassword:z.string().min(10).max(100)}).strict().parse(req.body);
+ const q=await pool.query("SELECT password_hash FROM users WHERE id=$1",[req.user.id]);
+ if(!q.rows[0]||!(await bcrypt.compare(d.currentPassword,q.rows[0].password_hash)))return res.status(400).json({error:"A senha atual está incorreta."});
+ await pool.query("UPDATE users SET password_hash=$1 WHERE id=$2",[await bcrypt.hash(d.newPassword,12),req.user.id]);res.json({updated:true});
+}));
+app.post("/api/profile/avatar/sign",auth,asyncRoute(async(req,res)=>{
+ if(!cloudinaryReady())return res.status(503).json({error:"Cloudinary não configurado no servidor."});
+ const timestamp=Math.floor(Date.now()/1000),folder="myfans/"+req.user.id+"/avatar",params="folder="+folder+"&timestamp="+timestamp+"&type=upload",signature=crypto.createHash("sha1").update(params+process.env.CLOUDINARY_API_SECRET).digest("hex");
+ res.json({cloudName:process.env.CLOUDINARY_CLOUD_NAME,apiKey:process.env.CLOUDINARY_API_KEY,timestamp,folder,deliveryType:"upload",signature});
+}));
+app.post("/api/profile/avatar/complete",auth,asyncRoute(async(req,res)=>{
+ if(!cloudinaryReady())return res.status(503).json({error:"Cloudinary não configurado."});
+ const d=z.object({publicId:z.string().min(1).max(500),secureUrl:z.string().url().max(2000),version:z.string().min(1).max(20),signature:z.string().regex(/^[a-f0-9]{40}$/)}).strict().parse(req.body);
+ const expected=crypto.createHash("sha1").update("public_id="+d.publicId+"&version="+d.version+process.env.CLOUDINARY_API_SECRET).digest("hex");
+ if(!crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(d.signature)))return res.status(400).json({error:"Assinatura de imagem inválida."});
+ if(!d.publicId.startsWith("myfans/"+req.user.id+"/avatar/"))return res.status(403).json({error:"Imagem não pertence a esta conta."});
+ const {rows}=await pool.query("UPDATE users SET avatar_url=$1 WHERE id=$2 RETURNING avatar_url",[d.secureUrl]);res.json({avatarUrl:rows[0].avatar_url});
+}));
+
 
 app.get("/api/creators", asyncRoute(async (_req,res) => {
   const { rows } = await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,p.avatar_url,p.cover_url,p.monthly_price_cents,p.call_price_cents,p.is_verified,
@@ -137,6 +163,23 @@ app.get("/api/admin/summary",auth,role("admin"),asyncRoute(async (_req,res)=>{
 app.get("/api/admin/commission",auth,role("admin"),asyncRoute(async(_req,res)=>{const percent=await mpCommissionPercent();res.json({commissionPercent:percent,min:0,max:50})}));
 app.patch("/api/admin/commission",auth,role("admin"),asyncRoute(async(req,res)=>{const d=z.object({commissionPercent:z.number().min(0).max(50)}).strict().parse(req.body);await pool.query("INSERT INTO platform_settings(key,value,updated_at) VALUES('commission_percent',$1::text,NOW()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()",[String(d.commissionPercent)]);res.json({updated:true,commissionPercent:d.commissionPercent})}));
 app.get("/api/admin/users",auth,role("admin"),asyncRoute(async(_req,res)=>{const q=await pool.query("SELECT id,email,display_name,role,status,verification_status,admin_access_granted,created_at FROM users ORDER BY created_at DESC LIMIT 1000");res.json({users:q.rows})}));
+
+app.delete("/api/admin/users/:id",auth,role("admin"),asyncRoute(async(req,res)=>{
+ if(req.params.id===req.user.id)return res.status(400).json({error:"O administrador não pode excluir a própria conta."});
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const found=await client.query("SELECT id,role FROM users WHERE id=$1 FOR UPDATE",[req.params.id]);
+  if(!found.rowCount||found.rows[0].role==="admin"){await client.query("ROLLBACK");return res.status(404).json({error:"Conta não encontrada ou protegida."});}
+  const financial=await client.query("SELECT COALESCE((SELECT jsonb_agg(to_jsonb(t)-'user_id') FROM payment_transactions t WHERE t.user_id=$1 OR t.creator_id=$1),'[]'::jsonb) AS transactions,COALESCE((SELECT jsonb_agg(jsonb_build_object('amount_cents',p.amount_cents,'status',p.status,'created_at',p.created_at)) FROM payout_requests p WHERE p.creator_id=$1),'[]'::jsonb) AS payouts,COALESCE((SELECT jsonb_agg(jsonb_build_object('amount_cents',c.amount_cents,'commission_cents',c.commission_cents,'status',c.status,'created_at',c.created_at)) FROM content_purchases c WHERE c.buyer_id=$1 OR c.creator_id=$1),'[]'::jsonb) AS purchases",[req.params.id]);
+  await client.query("INSERT INTO deleted_account_audit(former_user_id,former_role,financial_records) VALUES($1,$2,$3::jsonb)",[req.params.id,found.rows[0].role,JSON.stringify(financial.rows[0])]);
+  await client.query("DELETE FROM content_purchases WHERE buyer_id=$1 OR creator_id=$1",[req.params.id]);
+  await client.query("DELETE FROM site_promotions WHERE media_asset_id IN (SELECT id FROM media_assets WHERE owner_id=$1)",[req.params.id]);
+  await client.query("DELETE FROM users WHERE id=$1",[req.params.id]);
+  await client.query("COMMIT");res.json({deleted:true,message:"Conta excluída definitivamente. O histórico financeiro essencial foi arquivado sem os dados do perfil."});
+ }catch(e){await client.query("ROLLBACK");throw e;}finally{client.release();}
+}));
+
 app.patch("/api/admin/users/:id",auth,role("admin"),asyncRoute(async(req,res)=>{const d=z.object({status:z.enum(["active","suspended"])}).strict().parse(req.body);if(req.params.id===req.user.id)return res.status(400).json({error:"Você não pode suspender sua própria conta."});const q=await pool.query("UPDATE users SET status=$1 WHERE id=$2 AND role<>'admin' RETURNING id,status",[d.status,req.params.id]);if(!q.rowCount)return res.status(404).json({error:"Conta não encontrada ou protegida."});res.json({updated:true,user:q.rows[0]})}));
 app.patch("/api/admin/users/:id/access",auth,role("admin"),asyncRoute(async(req,res)=>{const d=z.object({enabled:z.boolean()}).strict().parse(req.body);const q=await pool.query("UPDATE users SET admin_access_granted=$1 WHERE id=$2 AND role='creator' RETURNING id,email,verification_status,admin_access_granted",[d.enabled,req.params.id]);if(!q.rowCount)return res.status(404).json({error:"Conta de criador não encontrada."});res.json({updated:true,user:q.rows[0],message:d.enabled?"Acesso manual liberado. A identidade continua pendente e funções financeiras permanecem bloqueadas.":"Liberação manual revogada."})}));
 app.get("/api/admin/posts",auth,role("admin"),asyncRoute(async(_req,res)=>{const q=await pool.query("SELECT p.id,p.caption,p.visibility,p.status,p.created_at,u.display_name FROM posts p JOIN users u ON u.id=p.creator_id ORDER BY p.created_at DESC LIMIT 500");res.json({posts:q.rows})}));
