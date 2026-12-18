@@ -199,3 +199,18 @@ CREATE TABLE IF NOT EXISTS site_promotions (
  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS site_promotions_active_idx ON site_promotions(is_active,placement,sort_order,created_at DESC);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_status VARCHAR(24) NOT NULL DEFAULT 'approved' CHECK (verification_status IN ('approved','pending','pending_review','rejected'));
+ALTER TABLE users ADD COLUMN IF NOT EXISTS cpf_hash CHAR(64);
+CREATE UNIQUE INDEX IF NOT EXISTS users_cpf_hash_unique ON users(cpf_hash) WHERE cpf_hash IS NOT NULL;
+CREATE TABLE IF NOT EXISTS identity_reviews (
+ user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ cpf_hash CHAR(64) NOT NULL,
+ document_type VARCHAR(16) NOT NULL CHECK(document_type IN ('rg','cnh','cpf','passport')),
+ document_public_id TEXT NOT NULL,
+ ai_result JSONB NOT NULL DEFAULT '{}'::jsonb,
+ ai_confidence NUMERIC(4,3) NOT NULL DEFAULT 0,
+ status VARCHAR(24) NOT NULL DEFAULT 'pending_review' CHECK(status IN ('pending_review','approved','rejected')),
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
