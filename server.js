@@ -27,7 +27,7 @@ const auth = asyncRoute(async (req,res,next) => {
   if (!token) return res.status(401).json({ error: "Faça login para continuar." });
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
-    const { rows } = await pool.query("SELECT id,email,display_name,avatar_url,role,status,created_at,verification_status,admin_access_granted FROM users WHERE id=$1", [payload.sub]);
+    const { rows } = await pool.query("SELECT id,email,display_name,avatar_url,cover_url,role,status,created_at,verification_status,admin_access_granted FROM users WHERE id=$1", [payload.sub]);
     if (!rows[0]) return res.status(401).json({ error: "Sessão inválida." });
     req.user = rows[0];
     if (rows[0].status !== "active") return res.status(403).json({error:"Esta conta está suspensa. Contate a administração."});
@@ -37,6 +37,7 @@ const auth = asyncRoute(async (req,res,next) => {
   } catch { return res.status(401).json({ error: "Sessão inválida ou expirada." }); }
 });
 const role = name => (req,res,next) => req.user.role === name ? next() : res.status(403).json({ error: "Acesso não autorizado." });
+const allowRoles = (...names) => (req,res,next) => names.includes(req.user.role) ? next() : res.status(403).json({ error: "Acesso não autorizado." });
 
 app.get("/api/health", asyncRoute(async (_req,res) => {
   await pool.query("SELECT 1");
@@ -59,7 +60,7 @@ app.post("/api/auth/register", asyncRoute(async (req,res) => {
 
 app.post("/api/auth/login", asyncRoute(async (req,res) => {
   const data = z.object({ email:z.string().email(), password:z.string().min(1) }).parse(req.body);
-  const { rows } = await pool.query("SELECT id,email,password_hash,display_name,role,created_at,verification_status,admin_access_granted FROM users WHERE email=$1", [data.email.toLowerCase()]);
+  const { rows } = await pool.query("SELECT id,email,password_hash,display_name,avatar_url,cover_url,role,created_at,verification_status,admin_access_granted FROM users WHERE email=$1", [data.email.toLowerCase()]);
   if (!rows[0] || !(await bcrypt.compare(data.password, rows[0].password_hash))) return res.status(401).json({ error: "E-mail ou senha incorretos." });
   const { password_hash, ...user } = rows[0];
   res.json({ user, token: tokenFor(user), verificationRequired:user.verification_status!=="approved" });
@@ -93,19 +94,25 @@ app.post("/api/profile/avatar/complete",auth,asyncRoute(async(req,res)=>{
 
 
 
-app.post("/api/profile/cover/sign",auth,role("creator"),asyncRoute(async(req,res)=>{
+app.post("/api/profile/cover/sign",auth,allowRoles("creator","admin"),asyncRoute(async(req,res)=>{
  if(!cloudinaryReady())return res.status(503).json({error:"Cloudinary não configurado no servidor."});
  const timestamp=Math.floor(Date.now()/1000),folder="myfans/"+req.user.id+"/cover",params="folder="+folder+"&timestamp="+timestamp+"&type=upload",signature=crypto.createHash("sha1").update(params+process.env.CLOUDINARY_API_SECRET).digest("hex");
  res.json({cloudName:process.env.CLOUDINARY_CLOUD_NAME,apiKey:process.env.CLOUDINARY_API_KEY,timestamp,folder,deliveryType:"upload",signature});
 }));
-app.post("/api/profile/cover/complete",auth,role("creator"),asyncRoute(async(req,res)=>{
+app.post("/api/profile/cover/complete",auth,allowRoles("creator","admin"),asyncRoute(async(req,res)=>{
  if(!cloudinaryReady())return res.status(503).json({error:"Cloudinary não configurado."});
  const d=z.object({publicId:z.string().min(1).max(500),secureUrl:z.string().url().max(2000),version:z.string().min(1).max(20),signature:z.string().regex(/^[a-f0-9]{40}$/)}).strict().parse(req.body);
  const expected=crypto.createHash("sha1").update("public_id="+d.publicId+"&version="+d.version+process.env.CLOUDINARY_API_SECRET).digest("hex");
  if(!crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(d.signature)))return res.status(400).json({error:"Assinatura de imagem inválida."});
  if(!d.publicId.startsWith("myfans/"+req.user.id+"/cover/"))return res.status(403).json({error:"Imagem não pertence a esta conta."});
- const {rows}=await pool.query("UPDATE creator_profiles SET cover_url=$1,cover_public_id=$2,updated_at=NOW() WHERE user_id=$3 RETURNING cover_url",[d.secureUrl,d.publicId,req.user.id]);
- if(!rows[0])return res.status(404).json({error:"Perfil de criador não encontrado."});
+ let rows;
+ if(req.user.role==="creator"){
+  ({rows}=await pool.query("UPDATE creator_profiles SET cover_url=$1,cover_public_id=$2,updated_at=NOW() WHERE user_id=$3 RETURNING cover_url",[d.secureUrl,d.publicId,req.user.id]));
+  if(!rows[0])return res.status(404).json({error:"Perfil de criador não encontrado."});
+ }else{
+  ({rows}=await pool.query("UPDATE users SET cover_url=$1,cover_public_id=$2 WHERE id=$3 RETURNING cover_url",[d.secureUrl,d.publicId,req.user.id]));
+  if(!rows[0])return res.status(404).json({error:"Conta administrativa não encontrada."});
+ }
  res.json({coverUrl:rows[0].cover_url});
 }));
 app.get("/api/creators", asyncRoute(async (_req,res) => {
