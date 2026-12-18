@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS creator_profiles (
  bio VARCHAR(1000) NOT NULL DEFAULT '',
  avatar_url TEXT,
  cover_url TEXT,
- monthly_price_cents INTEGER NOT NULL DEFAULT 999 CHECK(monthly_price_cents BETWEEN 500 AND 1000000),
+ monthly_price_cents INTEGER NOT NULL DEFAULT 0 CHECK(monthly_price_cents BETWEEN 0 AND 1000000),
+ call_price_cents INTEGER NOT NULL DEFAULT 0 CHECK(call_price_cents=0 OR call_price_cents>=100),
  is_verified BOOLEAN NOT NULL DEFAULT FALSE,
  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -214,3 +215,37 @@ CREATE TABLE IF NOT EXISTS identity_reviews (
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+
+-- Creator-controlled monetization: zero means free/included; paid values start at R$ 1,00.
+ALTER TABLE creator_profiles ALTER COLUMN monthly_price_cents SET DEFAULT 0;
+ALTER TABLE creator_profiles DROP CONSTRAINT IF EXISTS creator_profiles_monthly_price_cents_check;
+ALTER TABLE creator_profiles ADD CONSTRAINT creator_profiles_monthly_price_cents_check CHECK(monthly_price_cents BETWEEN 0 AND 1000000);
+ALTER TABLE creator_profiles ADD COLUMN IF NOT EXISTS call_price_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE creator_profiles DROP CONSTRAINT IF EXISTS creator_profiles_call_price_cents_check;
+ALTER TABLE creator_profiles ADD CONSTRAINT creator_profiles_call_price_cents_check CHECK(call_price_cents=0 OR call_price_cents>=100);
+ALTER TABLE posts ADD COLUMN IF NOT EXISTS price_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE live_sessions ADD COLUMN IF NOT EXISTS ticket_price_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE call_sessions ADD COLUMN IF NOT EXISTS price_cents INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS content_purchases (
+ id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+ buyer_id UUID NOT NULL REFERENCES users(id),
+ creator_id UUID NOT NULL REFERENCES users(id),
+ post_id UUID REFERENCES posts(id),
+ live_id UUID REFERENCES live_sessions(id),
+ call_id UUID REFERENCES call_sessions(id),
+ amount_cents INTEGER NOT NULL CHECK(amount_cents>0),
+ commission_cents INTEGER NOT NULL DEFAULT 0,
+ platform_payment_status VARCHAR(30) NOT NULL DEFAULT 'pending',
+ creator_payment_status VARCHAR(30) NOT NULL DEFAULT 'pending',
+ platform_payment_transaction_id UUID REFERENCES payment_transactions(id),
+ creator_payment_transaction_id UUID REFERENCES payment_transactions(id),
+ status VARCHAR(30) NOT NULL DEFAULT 'pending_payment',
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ CONSTRAINT content_purchases_one_target CHECK (((post_id IS NOT NULL)::int + (live_id IS NOT NULL)::int + (call_id IS NOT NULL)::int)=1)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS content_purchases_buyer_post_unique ON content_purchases(buyer_id,post_id) WHERE post_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS content_purchases_buyer_live_unique ON content_purchases(buyer_id,live_id) WHERE live_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS content_purchases_buyer_call_unique ON content_purchases(buyer_id,call_id) WHERE call_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS content_purchases_creator_idx ON content_purchases(creator_id,created_at DESC);
