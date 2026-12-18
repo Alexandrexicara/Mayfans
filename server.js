@@ -123,6 +123,21 @@ app.get("/api/creators", asyncRoute(async (_req,res) => {
     FROM users u JOIN creator_profiles p ON p.user_id=u.id WHERE u.status='active' ORDER BY p.is_verified DESC,u.created_at DESC LIMIT 60`);
   res.json({ creators:rows });
 }));
+app.get("/api/favorites",auth,allowRoles("fan","admin"),asyncRoute(async(req,res)=>{
+ const {rows}=await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,COALESCE(NULLIF(p.avatar_url,''),u.avatar_url) AS avatar_url,COALESCE(NULLIF(p.cover_url,''),u.cover_url) AS cover_url,p.monthly_price_cents,p.call_price_cents,p.is_verified,f.created_at AS favorited_at FROM creator_favorites f JOIN users u ON u.id=f.creator_id JOIN creator_profiles p ON p.user_id=u.id WHERE f.user_id=$1 AND u.status='active' ORDER BY f.created_at DESC`,[req.user.id]);
+ res.json({favorites:rows});
+}));
+app.post("/api/favorites/:creatorId",auth,allowRoles("fan","admin"),asyncRoute(async(req,res)=>{
+ const creator=await pool.query("SELECT u.id FROM users u JOIN creator_profiles p ON p.user_id=u.id WHERE u.id=$1 AND u.role='creator' AND u.status='active'",[req.params.creatorId]);
+ if(!creator.rows[0])return res.status(404).json({error:"Criador não encontrado."});
+ if(creator.rows[0].id===req.user.id)return res.status(400).json({error:"Não é possível favoritar o próprio perfil."});
+ await pool.query("INSERT INTO creator_favorites(user_id,creator_id) VALUES($1,$2) ON CONFLICT(user_id,creator_id) DO NOTHING",[req.user.id,req.params.creatorId]);
+ res.status(201).json({favorited:true,creatorId:req.params.creatorId});
+}));
+app.delete("/api/favorites/:creatorId",auth,allowRoles("fan","admin"),asyncRoute(async(req,res)=>{
+ await pool.query("DELETE FROM creator_favorites WHERE user_id=$1 AND creator_id=$2",[req.user.id,req.params.creatorId]);
+ res.json({favorited:false,creatorId:req.params.creatorId});
+}));
 app.get("/api/creators/:slug", asyncRoute(async (req,res) => {
   const { rows } = await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,COALESCE(NULLIF(p.avatar_url,''),u.avatar_url) AS avatar_url,COALESCE(NULLIF(p.cover_url,''),u.cover_url) AS cover_url,p.monthly_price_cents,p.is_verified
     FROM users u JOIN creator_profiles p ON p.user_id=u.id WHERE p.slug=$1 AND u.status='active'`, [req.params.slug]);

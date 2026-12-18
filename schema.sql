@@ -22,6 +22,15 @@ CREATE TABLE IF NOT EXISTS creator_profiles (
  is_verified BOOLEAN NOT NULL DEFAULT FALSE,
  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE TABLE IF NOT EXISTS creator_favorites (
+ user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ creator_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ PRIMARY KEY(user_id,creator_id),
+ CHECK(user_id<>creator_id)
+);
+CREATE INDEX IF NOT EXISTS creator_favorites_creator_idx ON creator_favorites(creator_id,created_at DESC);
+
 CREATE TABLE IF NOT EXISTS posts (
  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
  creator_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
