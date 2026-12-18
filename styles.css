@@ -117,3 +117,11 @@ input,select,textarea{min-width:0}
  .admin-dashboard .admin-nav{flex-wrap:nowrap}
  .promo-side{grid-template-columns:minmax(0,1fr)}
 }
+
+/* Mobile navigation must remain visible and scrollable */
+@media(max-width:780px){
+ .top{display:flex;flex-wrap:wrap;align-items:center}
+ .top nav{display:flex!important;order:3;width:100%;max-width:100%;overflow-x:auto;flex-wrap:nowrap;gap:4px;padding:4px 0 7px;scrollbar-width:thin}
+ .top nav button{flex:0 0 auto;white-space:nowrap;padding:8px 10px}
+ .top-actions{margin-left:auto}
+}
