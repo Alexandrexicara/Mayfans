@@ -261,3 +261,5 @@ ALTER TABLE posts ADD COLUMN IF NOT EXISTS cover_asset_id UUID REFERENCES media_
 ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;
 CREATE TABLE IF NOT EXISTS deleted_account_audit (id UUID PRIMARY KEY DEFAULT gen_random_uuid(),former_user_id UUID NOT NULL,former_role VARCHAR(16) NOT NULL,deleted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),financial_records JSONB NOT NULL DEFAULT '{}'::jsonb);
 CREATE INDEX IF NOT EXISTS deleted_account_audit_deleted_idx ON deleted_account_audit(deleted_at DESC);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_public_id TEXT;
