@@ -19,3 +19,34 @@
  #register-form{width:100%;grid-template-columns:minmax(0,1fr);column-gap:0}
  #register-form>.eyebrow,#register-form>h1,#register-form>.check,#register-form>button,#register-form>p{grid-column:1}
 }
+
+
+/* Correção global de modais: desktop e telas baixas */
+html,body{min-height:100%;height:auto}
+body{overflow-x:hidden}
+#app{min-height:100vh}
+.modal-backdrop,.modal-overlay,.modal-overlay,.overlay,[data-modal-overlay]{
+ position:fixed!important;inset:0!important;z-index:9999!important;
+ display:flex!important;align-items:flex-start!important;justify-content:center!important;
+ padding:clamp(16px,4vh,40px) 16px!important;overflow-y:auto!important;
+ box-sizing:border-box!important;background:rgba(5,2,9,.82);
+}
+.modal-content,.modal-dialog,[role="dialog"],dialog[open],[data-modal-content]{
+ box-sizing:border-box!important;width:min(960px,calc(100vw - 40px))!important;
+ max-width:calc(100vw - 40px)!important;max-height:calc(100vh - 40px)!important;
+ max-height:calc(100dvh - 40px)!important;min-width:0!important;
+ margin:auto!important;overflow-x:hidden!important;overflow-y:auto!important;
+ overscroll-behavior:contain;
+}
+dialog[open]{border:1px solid var(--line);border-radius:18px;background:#171020;color:#fff}
+@media(max-width:780px){
+ .modal-backdrop,.modal-overlay,.overlay,[data-modal-overlay]{padding:12px!important}
+ .modal-content,.modal-dialog,[role="dialog"],dialog[open],[data-modal-content]{
+  width:100%!important;max-width:100%!important;max-height:calc(100dvh - 24px)!important
+ }
+}
+@media(min-width:781px){
+ .auth-wrap{width:100%;box-sizing:border-box;padding-left:24px;padding-right:24px}
+ #register-form{width:min(100%,900px);grid-template-columns:repeat(2,minmax(0,1fr))}
+ #login-form{width:min(100%,520px)}
+}
