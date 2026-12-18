@@ -96,24 +96,26 @@ app.post("/api/profile/avatar/complete",auth,asyncRoute(async(req,res)=>{
 
 app.post("/api/profile/cover/sign",auth,allowRoles("creator","admin"),asyncRoute(async(req,res)=>{
  if(!cloudinaryReady())return res.status(503).json({error:"Cloudinary não configurado no servidor."});
- const timestamp=Math.floor(Date.now()/1000),folder="myfans/"+req.user.id+"/cover",params="folder="+folder+"&timestamp="+timestamp+"&type=upload",signature=crypto.createHash("sha1").update(params+process.env.CLOUDINARY_API_SECRET).digest("hex");
- res.json({cloudName:process.env.CLOUDINARY_CLOUD_NAME,apiKey:process.env.CLOUDINARY_API_KEY,timestamp,folder,deliveryType:"upload",signature});
+ const d=z.object({creatorId:z.string().uuid().optional()}).strict().parse(req.body||{});
+ let targetId=req.user.id;
+ if(req.user.role==="admin"&&d.creatorId){const target=await pool.query("SELECT id FROM users WHERE id=$1 AND role='creator' AND status='active'",[d.creatorId]);if(!target.rows[0])return res.status(404).json({error:"Criador ativo não encontrado."});targetId=target.rows[0].id}
+ else if(req.user.role==="creator"&&d.creatorId&&d.creatorId!==req.user.id)return res.status(403).json({error:"Criadores só podem alterar a própria capa."});
+ const timestamp=Math.floor(Date.now()/1000),folder="myfans/"+targetId+"/cover",params="folder="+folder+"&timestamp="+timestamp+"&type=upload",signature=crypto.createHash("sha1").update(params+process.env.CLOUDINARY_API_SECRET).digest("hex");
+ res.json({cloudName:process.env.CLOUDINARY_CLOUD_NAME,apiKey:process.env.CLOUDINARY_API_KEY,timestamp,folder,deliveryType:"upload",signature,creatorId:req.user.role==="admin"?targetId:undefined});
 }));
 app.post("/api/profile/cover/complete",auth,allowRoles("creator","admin"),asyncRoute(async(req,res)=>{
  if(!cloudinaryReady())return res.status(503).json({error:"Cloudinary não configurado."});
- const d=z.object({publicId:z.string().min(1).max(500),secureUrl:z.string().url().max(2000),version:z.string().min(1).max(20),signature:z.string().regex(/^[a-f0-9]{40}$/)}).strict().parse(req.body);
+ const d=z.object({publicId:z.string().min(1).max(500),secureUrl:z.string().url().max(2000),version:z.string().min(1).max(20),signature:z.string().regex(/^[a-f0-9]{40}$/),creatorId:z.string().uuid().optional()}).strict().parse(req.body);
  const expected=crypto.createHash("sha1").update("public_id="+d.publicId+"&version="+d.version+process.env.CLOUDINARY_API_SECRET).digest("hex");
  if(!crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(d.signature)))return res.status(400).json({error:"Assinatura de imagem inválida."});
- if(!d.publicId.startsWith("myfans/"+req.user.id+"/cover/"))return res.status(403).json({error:"Imagem não pertence a esta conta."});
+ let targetId=req.user.id;
+ if(req.user.role==="admin"&&d.creatorId){const target=await pool.query("SELECT id FROM users WHERE id=$1 AND role='creator' AND status='active'",[d.creatorId]);if(!target.rows[0])return res.status(404).json({error:"Criador ativo não encontrado."});targetId=target.rows[0].id}
+ else if(req.user.role==="creator"&&d.creatorId&&d.creatorId!==req.user.id)return res.status(403).json({error:"Criadores só podem alterar a própria capa."});
+ if(!d.publicId.startsWith("myfans/"+targetId+"/cover/"))return res.status(403).json({error:"Imagem não pertence ao perfil selecionado."});
  let rows;
- if(req.user.role==="creator"){
-  ({rows}=await pool.query("UPDATE creator_profiles SET cover_url=$1,cover_public_id=$2,updated_at=NOW() WHERE user_id=$3 RETURNING cover_url",[d.secureUrl,d.publicId,req.user.id]));
-  if(!rows[0])return res.status(404).json({error:"Perfil de criador não encontrado."});
- }else{
-  ({rows}=await pool.query("UPDATE users SET cover_url=$1,cover_public_id=$2 WHERE id=$3 RETURNING cover_url",[d.secureUrl,d.publicId,req.user.id]));
-  if(!rows[0])return res.status(404).json({error:"Conta administrativa não encontrada."});
- }
- res.json({coverUrl:rows[0].cover_url});
+ if(req.user.role==="creator"||d.creatorId){({rows}=await pool.query("UPDATE creator_profiles SET cover_url=$1,cover_public_id=$2,updated_at=NOW() WHERE user_id=$3 RETURNING cover_url",[d.secureUrl,d.publicId,targetId]));if(!rows[0])return res.status(404).json({error:"Perfil de criador não encontrado."})}
+ else{({rows}=await pool.query("UPDATE users SET cover_url=$1,cover_public_id=$2 WHERE id=$3 RETURNING cover_url",[d.secureUrl,d.publicId,req.user.id]));if(!rows[0])return res.status(404).json({error:"Conta administrativa não encontrada."})}
+ res.json({coverUrl:rows[0].cover_url,creatorId:d.creatorId||null});
 }));
 app.get("/api/creators", asyncRoute(async (_req,res) => {
   const { rows } = await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,COALESCE(NULLIF(p.avatar_url,''),u.avatar_url) AS avatar_url,p.cover_url,p.monthly_price_cents,p.call_price_cents,p.is_verified,
