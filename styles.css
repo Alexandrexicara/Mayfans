@@ -125,3 +125,15 @@ input,select,textarea{min-width:0}
  .top nav button{flex:0 0 auto;white-space:nowrap;padding:8px 10px}
  .top-actions{margin-left:auto}
 }
+
+
+/* Feed, media, and creator pricing controls */
+#public-feed{margin:42px 0}
+#public-feed-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:18px}
+#public-feed .feed-line{display:flex;flex-direction:column;gap:10px;min-width:0;overflow:hidden}
+#public-feed img,#public-feed video{display:block;width:100%;max-height:520px;object-fit:contain;border-radius:14px;background:#08080d}
+#public-feed small,.panel label small{display:block;color:var(--muted,#aaa);font-size:12px;line-height:1.5}
+.locked-content{display:grid;place-items:center;min-height:180px;border:1px dashed rgba(255,255,255,.2);border-radius:14px;background:rgba(130,70,180,.08);color:#d8b7ff}
+.panel input[type=number]{width:100%;min-width:0}
+.panel form,.panel label{min-width:0}
+@media(max-width:780px){#public-feed-list{grid-template-columns:minmax(0,1fr)}#public-feed img,#public-feed video{max-height:65vh}}
