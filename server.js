@@ -59,7 +59,7 @@ app.post("/api/auth/register", asyncRoute(async (req,res) => {
 
 app.post("/api/auth/login", asyncRoute(async (req,res) => {
   const data = z.object({ email:z.string().email(), password:z.string().min(1) }).parse(req.body);
-  const { rows } = await pool.query("SELECT id,email,password_hash,display_name,role,created_at,verification_status FROM users WHERE email=$1", [data.email.toLowerCase()]);
+  const { rows } = await pool.query("SELECT id,email,password_hash,display_name,role,created_at,verification_status,admin_access_granted FROM users WHERE email=$1", [data.email.toLowerCase()]);
   if (!rows[0] || !(await bcrypt.compare(data.password, rows[0].password_hash))) return res.status(401).json({ error: "E-mail ou senha incorretos." });
   const { password_hash, ...user } = rows[0];
   res.json({ user, token: tokenFor(user), verificationRequired:user.verification_status!=="approved" });
