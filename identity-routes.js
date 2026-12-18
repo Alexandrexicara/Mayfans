@@ -159,18 +159,32 @@ module.exports = function registerIdentityRoutes({ app, pool, auth, role, asyncR
     const duplicate = await pool.query("SELECT id FROM users WHERE cpf_hash=$1 AND id<>$2 LIMIT 1", [cpfHash, req.user.id]);
     if (duplicate.rowCount) return res.status(409).json({ error: "CPF já vinculado a outra conta." });
 
-    const result = await nvidia(req.file.buffer, req.file.mimetype, input.documentType);
-    const aiBirth = dateIso(result.birth_date);
-    if (aiBirth && isValidCalendarDate(aiBirth) && new Date(`${aiBirth}T00:00:00.000Z`) > cutoff) {
-      return res.status(403).json({ error: "A leitura NVIDIA indicou uma data que pode corresponder a menor de 18 anos. Confira os dados e envie nova imagem somente se essa leitura estiver errada; nenhuma conta será aprovada automaticamente." });
+    // NVIDIA vision is an optional pre-check, never the only path to submit identity.
+    // If the provider/license is unavailable, keep the registration moving to a secure
+    // human-review queue. This does NOT approve the account or bypass age/CPF checks.
+    let result = null;
+    let manualReviewReason = null;
+    try {
+      result = await nvidia(req.file.buffer, req.file.mimetype, input.documentType);
+    } catch (error) {
+      if (![502, 503].includes(Number(error.status))) throw error;
+      manualReviewReason = "Pré-análise automática indisponível; revisão documental manual obrigatória.";
+      console.warn("Identity submission routed to manual review:", error.message);
     }
 
-    const reasons = evaluateDocument(result, { cpf, birthDate: input.birthDate });
-    if (reasons.length) {
-      const feedback = `A pré-análise automática não conseguiu confirmar seu documento porque ${reasons.join("; ")}. Envie uma nova foto nítida, completa e sem reflexos e confira os dados informados.`;
-      await pool.query("UPDATE users SET verification_status='rejected',identity_feedback=$1 WHERE id=$2", [feedback, req.user.id]);
-      const email = await sendIdentityEmail({ email: req.user.email, displayName: req.user.display_name, reason: feedback });
-      return res.json({ status: "rejected", message: feedback, emailSent: email.sent });
+    if (result) {
+      const aiBirth = dateIso(result.birth_date);
+      if (aiBirth && isValidCalendarDate(aiBirth) && new Date(`${aiBirth}T00:00:00.000Z`) > cutoff) {
+        return res.status(403).json({ error: "A leitura automática indicou uma data que pode corresponder a menor de 18 anos. Confira os dados e envie nova imagem somente se essa leitura estiver errada; nenhuma conta será aprovada automaticamente." });
+      }
+
+      const reasons = evaluateDocument(result, { cpf, birthDate: input.birthDate });
+      if (reasons.length) {
+        const feedback = `A pré-análise automática não conseguiu confirmar seu documento porque ${reasons.join("; ")}. Envie uma nova foto nítida, completa e sem reflexos e confira os dados informados.`;
+        await pool.query("UPDATE users SET verification_status='rejected',identity_feedback=$1 WHERE id=$2", [feedback, req.user.id]);
+        const email = await sendIdentityEmail({ email: req.user.email, displayName: req.user.display_name, reason: feedback });
+        return res.json({ status: "rejected", message: feedback, emailSent: email.sent });
+      }
     }
 
     if (!cloudinaryReady()) return res.status(503).json({ error: "Cloudinary não configurado para armazenar documentos privados." });
@@ -178,11 +192,13 @@ module.exports = function registerIdentityRoutes({ app, pool, auth, role, asyncR
     const stored = await new Promise((resolve, reject) => {
       cloudinary.uploader.upload_stream({ folder: `myfans/identity/${req.user.id}`, resource_type: "image", type: "authenticated", overwrite: true }, (error, value) => error ? reject(error) : resolve(value)).end(req.file.buffer);
     });
-    const aiResult = JSON.stringify({ full_name: result.full_name || null, document_type_matches: result.document_type_matches, visible_tampering: result.visible_tampering, notes: String(result.notes || "").slice(0, 500) });
+    const aiResult = JSON.stringify(result
+      ? { full_name: result.full_name || null, document_type_matches: result.document_type_matches, visible_tampering: result.visible_tampering, notes: String(result.notes || "").slice(0, 500), review_mode: "ai_precheck_plus_admin" }
+      : { review_mode: "admin_only", manual_review_required: true, reason: manualReviewReason });
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("INSERT INTO identity_reviews(user_id,cpf_hash,document_type,document_public_id,ai_result,ai_confidence,status) VALUES($1,$2,$3,$4,$5,$6,'pending_review') ON CONFLICT(user_id) DO UPDATE SET cpf_hash=EXCLUDED.cpf_hash,document_type=EXCLUDED.document_type,document_public_id=EXCLUDED.document_public_id,ai_result=EXCLUDED.ai_result,ai_confidence=EXCLUDED.ai_confidence,status='pending_review',updated_at=NOW()", [req.user.id, cpfHash, input.documentType, stored.public_id, aiResult, result.confidence]);
+      await client.query("INSERT INTO identity_reviews(user_id,cpf_hash,document_type,document_public_id,ai_result,ai_confidence,status) VALUES($1,$2,$3,$4,$5,$6,'pending_review') ON CONFLICT(user_id) DO UPDATE SET cpf_hash=EXCLUDED.cpf_hash,document_type=EXCLUDED.document_type,document_public_id=EXCLUDED.document_public_id,ai_result=EXCLUDED.ai_result,ai_confidence=EXCLUDED.ai_confidence,status='pending_review',updated_at=NOW()", [req.user.id, cpfHash, input.documentType, stored.public_id, aiResult, result ? result.confidence : 0]);
       await client.query("UPDATE users SET cpf_hash=$1,verification_status='pending_review',identity_feedback=NULL WHERE id=$2", [cpfHash, req.user.id]);
       await client.query("COMMIT");
     } catch (error) {
@@ -194,7 +210,10 @@ module.exports = function registerIdentityRoutes({ app, pool, auth, role, asyncR
     }
     const previousId = previous.rows[0]?.document_public_id;
     if (previousId && previousId !== stored.public_id) await cloudinary.uploader.destroy(previousId, { resource_type: "image", type: "authenticated" }).catch(() => {});
-    res.status(202).json({ status: "pending_review", message: "A pré-análise visual da NVIDIA foi concluída. Sua conta continua bloqueada até a revisão final por um administrador." });
+    res.status(202).json({ status: "pending_review", message: result
+      ? "Documento recebido. A pré-análise automática foi concluída e sua conta aguarda revisão final por um administrador."
+      : "Cadastro recebido. A análise automática está indisponível no momento; seu documento foi enviado com segurança para revisão manual. Sua conta só será liberada após aprovação do administrador.",
+      reviewMode: result ? "ai_precheck_plus_admin" : "admin_only" });
   }));
 
   app.get("/api/admin/identity-reviews", auth, role("admin"), asyncRoute(async (_req, res) => {
