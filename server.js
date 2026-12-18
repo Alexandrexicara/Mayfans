@@ -27,11 +27,12 @@ const auth = asyncRoute(async (req,res,next) => {
   if (!token) return res.status(401).json({ error: "Faça login para continuar." });
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
-    const { rows } = await pool.query("SELECT id,email,display_name,role,status,created_at,verification_status FROM users WHERE id=$1", [payload.sub]);
+    const { rows } = await pool.query("SELECT id,email,display_name,role,status,created_at,verification_status,admin_access_granted FROM users WHERE id=$1", [payload.sub]);
     if (!rows[0]) return res.status(401).json({ error: "Sessão inválida." });
     req.user = rows[0];
     if (rows[0].status !== "active") return res.status(403).json({error:"Esta conta está suspensa. Contate a administração."});
-    if (rows[0].role !== "admin" && rows[0].verification_status !== "approved" && !["/api/me","/api/identity/status","/api/identity/submit"].includes(req.path)) return res.status(403).json({error:"Identidade pendente. Conclua a verificação para acessar o MyFans.",verificationStatus:rows[0].verification_status});
+    if (rows[0].role !== "admin" && rows[0].verification_status !== "approved" && !rows[0].admin_access_granted && !["/api/me","/api/identity/status","/api/identity/submit"].includes(req.path)) return res.status(403).json({error:"Identidade pendente. Conclua a verificação ou aguarde liberação manual do administrador.",verificationStatus:rows[0].verification_status});
+    if (rows[0].role !== "admin" && rows[0].verification_status !== "approved" && rows[0].admin_access_granted && (/^\\/api\\/payments\\//.test(req.path) || /^\\/api\\/creator\\/mercadopago\\//.test(req.path) || /^\\/api\\/payouts(?:\\/|$)/.test(req.path))) return res.status(403).json({error:"Acesso de teste liberado. Pagamentos, conexão financeira e saques ficam bloqueados até a aprovação da identidade."});
     next();
   } catch { return res.status(401).json({ error: "Sessão inválida ou expirada." }); }
 });
@@ -127,8 +128,9 @@ app.get("/api/admin/summary",auth,role("admin"),asyncRoute(async (_req,res)=>{
   res.json({users:users.rows[0].total,creators:creators.rows[0].total,fans:fans.rows[0].total,posts:posts.rows[0].total,pendingPayments:pending.rows[0].total,approvedPayments:approved.rows[0].total,approvedRevenueCents:Number(revenue.rows[0].total),pendingPayouts:payouts.rows[0].total});
 }));
 
-app.get("/api/admin/users",auth,role("admin"),asyncRoute(async(_req,res)=>{const q=await pool.query("SELECT id,email,display_name,role,status,verification_status,created_at FROM users ORDER BY created_at DESC LIMIT 1000");res.json({users:q.rows})}));
+app.get("/api/admin/users",auth,role("admin"),asyncRoute(async(_req,res)=>{const q=await pool.query("SELECT id,email,display_name,role,status,verification_status,admin_access_granted,created_at FROM users ORDER BY created_at DESC LIMIT 1000");res.json({users:q.rows})}));
 app.patch("/api/admin/users/:id",auth,role("admin"),asyncRoute(async(req,res)=>{const d=z.object({status:z.enum(["active","suspended"])}).strict().parse(req.body);if(req.params.id===req.user.id)return res.status(400).json({error:"Você não pode suspender sua própria conta."});const q=await pool.query("UPDATE users SET status=$1 WHERE id=$2 AND role<>'admin' RETURNING id,status",[d.status,req.params.id]);if(!q.rowCount)return res.status(404).json({error:"Conta não encontrada ou protegida."});res.json({updated:true,user:q.rows[0]})}));
+app.patch("/api/admin/users/:id/access",auth,role("admin"),asyncRoute(async(req,res)=>{const d=z.object({enabled:z.boolean()}).strict().parse(req.body);const q=await pool.query("UPDATE users SET admin_access_granted=$1 WHERE id=$2 AND role='creator' RETURNING id,email,verification_status,admin_access_granted",[d.enabled,req.params.id]);if(!q.rowCount)return res.status(404).json({error:"Conta de criador não encontrada."});res.json({updated:true,user:q.rows[0],message:d.enabled?"Acesso manual liberado. A identidade continua pendente e funções financeiras permanecem bloqueadas.":"Liberação manual revogada."})}));
 app.get("/api/admin/posts",auth,role("admin"),asyncRoute(async(_req,res)=>{const q=await pool.query("SELECT p.id,p.caption,p.visibility,p.status,p.created_at,u.display_name FROM posts p JOIN users u ON u.id=p.creator_id ORDER BY p.created_at DESC LIMIT 500");res.json({posts:q.rows})}));
 app.patch("/api/admin/posts/:id",auth,role("admin"),asyncRoute(async(req,res)=>{const d=z.object({status:z.enum(["removed","published"])}).strict().parse(req.body);const q=await pool.query("UPDATE posts SET status=$1 WHERE id=$2 RETURNING id,status",[d.status,req.params.id]);if(!q.rowCount)return res.status(404).json({error:"Publicação não encontrada."});res.json({updated:true})}));
 app.get("/api/admin/payments",auth,role("admin"),asyncRoute(async(_req,res)=>{const q=await pool.query("SELECT t.id,t.user_id,t.creator_id,t.amount_cents,t.provider,t.payment_method,t.status,t.metadata,t.created_at,u.display_name AS payer_name,c.display_name AS creator_name FROM payment_transactions t LEFT JOIN users u ON u.id=t.user_id LEFT JOIN users c ON c.id=t.creator_id ORDER BY t.created_at DESC LIMIT 1000");res.json({payments:q.rows})}));
@@ -463,4 +465,4 @@ app.use((err,_req,res,_next)=>{
   console.error(err);
   res.status(500).json({error:"Erro interno. Consulte os logs do servidor."});
 });
-app.listen(PORT,()=>console.log("MyFans API listening on "+PORT));
+pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_access_granted BOOLEAN NOT NULL DEFAULT FALSE").then(()=>{app.listen(PORT,()=>console.log("MyFans API listening on "+PORT));}).catch(error=>{console.error("MyFans database migration failed:",error);process.exit(1);});
