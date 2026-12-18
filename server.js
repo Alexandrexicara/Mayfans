@@ -66,7 +66,7 @@ app.post("/api/auth/login", asyncRoute(async (req,res) => {
 app.get("/api/me", auth, (req,res) => res.json({ user:req.user }));
 
 app.get("/api/creators", asyncRoute(async (_req,res) => {
-  const { rows } = await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,p.avatar_url,p.cover_url,p.monthly_price_cents,p.is_verified,
+  const { rows } = await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,p.avatar_url,p.cover_url,p.monthly_price_cents,p.call_price_cents,p.is_verified,
     (SELECT COUNT(*) FROM subscriptions s WHERE s.creator_id=u.id AND s.status='active')::int AS subscribers
     FROM users u JOIN creator_profiles p ON p.user_id=u.id WHERE u.status='active' ORDER BY p.is_verified DESC,u.created_at DESC LIMIT 60`);
   res.json({ creators:rows });
@@ -78,9 +78,9 @@ app.get("/api/creators/:slug", asyncRoute(async (req,res) => {
   res.json({ creator:rows[0] });
 }));
 app.patch("/api/creator/profile", auth, role("creator"), asyncRoute(async (req,res) => {
-  const data=z.object({ bio:z.string().max(1000).optional(), monthlyPriceCents:z.number().int().min(500).max(1000000).optional(), avatarUrl:z.string().url().max(2000).optional(), coverUrl:z.string().url().max(2000).optional() }).parse(req.body);
+  const data=z.object({ bio:z.string().max(1000).optional(), monthlyPriceCents:z.number().int().min(500).max(1000000).optional(), callPriceCents:z.number().int().min(0).max(100000000).refine(v=>v===0||v>=100).optional(), avatarUrl:z.string().url().max(2000).optional(), coverUrl:z.string().url().max(2000).optional() }).parse(req.body);
   const fields=[], values=[]; let i=1;
-  for (const [key,col] of [["bio","bio"],["monthlyPriceCents","monthly_price_cents"],["avatarUrl","avatar_url"],["coverUrl","cover_url"]]) if (data[key] !== undefined) { fields.push(col+"=$"+i++); values.push(data[key]); }
+  for (const [key,col] of [["bio","bio"],["monthlyPriceCents","monthly_price_cents"],["callPriceCents","call_price_cents"],["avatarUrl","avatar_url"],["coverUrl","cover_url"]]) if (data[key] !== undefined) { fields.push(col+"=$"+i++); values.push(data[key]); }
   if (!fields.length) return res.status(400).json({error:"Nenhuma alteração enviada."});
   values.push(req.user.id);
   const { rows }=await pool.query("UPDATE creator_profiles SET "+fields.join(",")+",updated_at=NOW() WHERE user_id=$"+i+" RETURNING *",values);
@@ -257,7 +257,7 @@ app.post("/api/calls",auth,asyncRoute(async(req,res)=>{
   const creator=await pool.query("SELECT id,role FROM users WHERE id=$1 AND status='active'",[d.creatorId]);
   if(!creator.rows[0] || creator.rows[0].role!=="creator" || req.user.role!=="fan") return res.status(400).json({error:"Chamada deve ser solicitada a um criador."});
   if(!(await isMember(d.creatorId,req.user.id))) return res.status(403).json({error:"É necessária uma assinatura ativa."});
-  const {rows}=await pool.query("INSERT INTO call_sessions(creator_id,fan_id) VALUES($1,$2) RETURNING id,creator_id,fan_id,status,created_at",[d.creatorId,req.user.id]);
+  const profile=await pool.query("SELECT call_price_cents FROM creator_profiles WHERE user_id=$1",[d.creatorId]);const callPrice=Number(profile.rows[0]?.call_price_cents||0);const {rows}=await pool.query("INSERT INTO call_sessions(creator_id,fan_id,price_cents) VALUES($1,$2,$3) RETURNING id,creator_id,fan_id,price_cents,status,created_at",[d.creatorId,req.user.id,callPrice]);
   res.status(201).json({call:rows[0]});
 }));
 app.get("/api/calls",auth,asyncRoute(async(req,res)=>{
@@ -279,13 +279,13 @@ app.patch("/api/calls/:id",auth,asyncRoute(async(req,res)=>{
   const d=z.object({status:z.enum(["accepted","rejected","ended","live"]),offer:z.any().optional(),answer:z.any().optional()}).parse(req.body);
   const {rows}=await pool.query("SELECT * FROM call_sessions WHERE id=$1 AND (creator_id=$2 OR fan_id=$2)",[req.params.id,req.user.id]);
   const c=rows[0]; if(!c) return res.status(404).json({error:"Chamada não encontrada."});
-  if(d.status==="accepted" && req.user.id!==c.creator_id) return res.status(403).json({error:"Somente o criador pode aceitar."});
+  if(d.status==="accepted" && req.user.id!==c.creator_id) return res.status(403).json({error:"Somente o criador pode aceitar."});if(d.status==="accepted"&&Number(c.price_cents||0)>0){const paid=await pool.query("SELECT 1 FROM content_purchases WHERE call_id=$1 AND status='paid'",[c.id]);if(!paid.rowCount)return res.status(402).json({error:"A chamada particular ainda não foi paga."});}
   const update=await pool.query("UPDATE call_sessions SET status=$1,offer=COALESCE($2,offer),answer=COALESCE($3,answer),updated_at=NOW() WHERE id=$4 RETURNING *",[d.status,d.offer?JSON.stringify(d.offer):null,d.answer?JSON.stringify(d.answer):null,req.params.id]);
   res.json({call:update.rows[0]});
 }));
 app.post("/api/calls/:id/signals",auth,asyncRoute(async(req,res)=>{
-  const c=await pool.query("SELECT id FROM call_sessions WHERE id=$1 AND (creator_id=$2 OR fan_id=$2) AND status IN ('accepted','live')",[req.params.id,req.user.id]);
-  if(!c.rowCount) return res.status(404).json({error:"Chamada ativa não encontrada."});
+  const c=await pool.query("SELECT id,price_cents FROM call_sessions WHERE id=$1 AND (creator_id=$2 OR fan_id=$2) AND status IN ('accepted','live')",[req.params.id,req.user.id]);
+  if(!c.rowCount) return res.status(404).json({error:"Chamada ativa não encontrada."});if(Number(c.rows[0].price_cents||0)>0){const paid=await pool.query("SELECT 1 FROM content_purchases WHERE call_id=$1 AND status='paid'",[req.params.id]);if(!paid.rowCount)return res.status(402).json({error:"Pagamento da chamada pendente."});}
   const d=z.object({payload:z.record(z.any())}).parse(req.body);
   const {rows}=await pool.query("INSERT INTO call_signals(call_id,sender_id,payload) VALUES($1,$2,$3) RETURNING id,created_at",[req.params.id,req.user.id,JSON.stringify(d.payload)]);
   res.status(201).json({signal:rows[0]});
@@ -372,13 +372,13 @@ const mpCreatePreference=async({token,transactionId,title,amountCents,email,subs
  // Checkout avulso de publicações e ingressos de lives.
  app.post("/api/payments/content/checkout",auth,role("fan"),asyncRoute(async(req,res)=>{
   if(!process.env.MP_ACCESS_TOKEN)return res.status(503).json({error:"Mercado Pago da plataforma não configurado."});
-  const d=z.object({kind:z.enum(["post","live"]),resourceId:z.string().uuid()}).parse(req.body);
-  const q=await pool.query(d.kind==="post"?"SELECT id,creator_id,caption AS title,price_cents AS amount_cents,visibility FROM posts WHERE id=$1 AND status='published'":"SELECT id,creator_id,title,ticket_price_cents AS amount_cents,visibility FROM live_sessions WHERE id=$1 AND status='live'",[d.resourceId]);
+  const d=z.object({kind:z.enum(["post","live","call"]),resourceId:z.string().uuid()}).parse(req.body);
+  const q=await pool.query(d.kind==="post"?"SELECT id,creator_id,caption AS title,price_cents AS amount_cents,visibility FROM posts WHERE id=$1 AND status='published'":d.kind==="live"?"SELECT id,creator_id,title,ticket_price_cents AS amount_cents,visibility FROM live_sessions WHERE id=$1 AND status='live'":"SELECT id,creator_id,'Chamada particular' AS title,price_cents AS amount_cents,'subscribers' AS visibility FROM call_sessions WHERE id=$1 AND fan_id=$2 AND status='requested'",[d.resourceId,...(d.kind==="call"?[req.user.id]:[])]);
   const item=q.rows[0];if(!item)return res.status(404).json({error:"Conteúdo não encontrado."});
   if(item.creator_id===req.user.id)return res.status(400).json({error:"Você não pode comprar seu próprio conteúdo."});
   if(Number(item.amount_cents)<=0)return res.status(400).json({error:"Este conteúdo não tem cobrança avulsa."});
   if(item.visibility==="subscribers"&&!(await isMember(item.creator_id,req.user.id)))return res.status(403).json({error:"Assinatura ativa necessária."});
-  const field=d.kind==="post"?"post_id":"live_id";
+  const field=d.kind==="post"?"post_id":d.kind==="live"?"live_id":"call_id";
   let purchase=(await pool.query("SELECT * FROM content_purchases WHERE "+field+"=$1 AND buyer_id=$2",[item.id,req.user.id])).rows[0];
   if(purchase?.status==="paid")return res.status(409).json({error:"Você já tem acesso a este conteúdo."});
   if(!purchase)purchase=(await pool.query("INSERT INTO content_purchases(buyer_id,creator_id,"+field+",amount_cents) VALUES($1,$2,$3,$4) RETURNING *",[req.user.id,item.creator_id,item.id,item.amount_cents])).rows[0];
@@ -395,7 +395,7 @@ const mpCreatePreference=async({token,transactionId,title,amountCents,email,subs
   const tx=(await pool.query("INSERT INTO payment_transactions(user_id,creator_id,provider,amount_cents,payment_method,metadata) VALUES($1,$2,'mercadopago',$3,'pix_or_card',$4::jsonb) RETURNING id",[req.user.id,p.creator_id,p.amount_cents,JSON.stringify({stage:"creator_content",purchase_id:p.id})])).rows[0];
   try{const pref=await mpCreatePreference({token:await mpCreatorAccessToken(p.creator_id),transactionId:tx.id,title:"Conteúdo MyFans — "+p.display_name,amountCents:p.amount_cents,email:req.user.email,subscriptionId:p.id,stage:"content_creator"});await pool.query("UPDATE payment_transactions SET metadata=metadata||$2::jsonb WHERE id=$1",[tx.id,JSON.stringify({checkout_url:pref.init_point})]);await pool.query("UPDATE content_purchases SET creator_payment_transaction_id=$2 WHERE id=$1",[p.id,tx.id]);res.status(201).json({purchaseId:p.id,checkoutUrl:pref.init_point})}catch(e){await pool.query("UPDATE payment_transactions SET status='rejected' WHERE id=$1",[tx.id]);throw e}
  }));
- app.get("/api/content-purchases/:id",auth,asyncRoute(async(req,res)=>{const q=await pool.query("SELECT id,status,platform_payment_status,creator_payment_status FROM content_purchases WHERE id=$1 AND buyer_id=$2",[req.params.id,req.user.id]);if(!q.rows[0])return res.status(404).json({error:"Compra não encontrada."});res.json({purchase:q.rows[0]})}));
+ app.get("/api/content-purchases/:id",auth,asyncRoute(async(req,res)=>{const q=await pool.query("SELECT id,status,platform_payment_status,creator_payment_status,call_id FROM content_purchases WHERE id=$1 AND buyer_id=$2",[req.params.id,req.user.id]);if(!q.rows[0])return res.status(404).json({error:"Compra não encontrada."});res.json({purchase:q.rows[0]})}));
 
 app.get("/api/payments/config",(req,res)=>res.json({provider:"Mercado Pago",twoStage:true,commissionPercent:mpCommissionPercent(),platformConfigured:Boolean(process.env.MP_ACCESS_TOKEN),creatorOAuthConfigured:Boolean(process.env.MP_CLIENT_ID&&process.env.MP_CLIENT_SECRET&&process.env.MP_REDIRECT_URI)}));
 app.get("/api/creator/mercadopago/status",auth,role("creator"),asyncRoute(async(req,res)=>{const q=await pool.query("SELECT mp_user_id,nickname,connected_at FROM creator_mp_accounts WHERE creator_id=$1",[req.user.id]);res.json({connected:Boolean(q.rows[0]),account:q.rows[0]||null})}));
