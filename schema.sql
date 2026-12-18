@@ -4,6 +4,7 @@ CREATE TABLE IF NOT EXISTS users (
  email VARCHAR(254) NOT NULL UNIQUE,
  password_hash TEXT NOT NULL,
  display_name VARCHAR(60) NOT NULL,
+ avatar_url TEXT,
  role VARCHAR(16) NOT NULL CHECK (role IN ('admin','creator','fan')),
  birth_date DATE NOT NULL,
  status VARCHAR(16) NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended','deleted')),
@@ -254,3 +255,9 @@ CREATE INDEX IF NOT EXISTS content_purchases_creator_idx ON content_purchases(cr
 -- Public preview covers remain visible, while original media stays authenticated and paywalled.
 ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS is_public_preview BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS cover_asset_id UUID REFERENCES media_assets(id) ON DELETE SET NULL;
+
+
+-- Profile editing and durable financial audit after permanent account deletion.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+CREATE TABLE IF NOT EXISTS deleted_account_audit (id UUID PRIMARY KEY DEFAULT gen_random_uuid(),former_user_id UUID NOT NULL,former_role VARCHAR(16) NOT NULL,deleted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),financial_records JSONB NOT NULL DEFAULT '{}'::jsonb);
+CREATE INDEX IF NOT EXISTS deleted_account_audit_deleted_idx ON deleted_account_audit(deleted_at DESC);
