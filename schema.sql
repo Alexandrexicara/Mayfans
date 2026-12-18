@@ -251,6 +251,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS content_purchases_buyer_call_unique ON content
 CREATE INDEX IF NOT EXISTS content_purchases_creator_idx ON content_purchases(creator_id,created_at DESC);
 
 
--- Public preview covers remain visible; original media stays authenticated and paywalled.
+-- Public preview covers remain visible, while original media stays authenticated and paywalled.
 ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS is_public_preview BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS cover_asset_id UUID REFERENCES media_assets(id) ON DELETE SET NULL;
