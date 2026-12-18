@@ -8,6 +8,7 @@ const { Pool } = require("pg");
 const { z } = require("zod");
 const { v2: cloudinary } = require("cloudinary");
 const multer = require("multer");
+const { getHeaderPreviewImageUrl } = require("./share-preview");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -232,6 +233,16 @@ app.patch("/api/admin/payouts/:id",auth,role("admin"),asyncRoute(async(req,res)=
 app.get("/api/site-promotions",asyncRoute(async(_req,res)=>{
  const {rows}=await pool.query("SELECT p.id,p.title,p.description,p.placement,p.link_url,p.sort_order,m.public_id,m.resource_type FROM site_promotions p JOIN media_assets m ON m.id=p.media_asset_id WHERE p.is_active=TRUE ORDER BY p.sort_order ASC,p.created_at DESC");
  res.json({promotions:rows.map(p=>({...p,media_url:cloudinaryReady()?cloudinary.url(p.public_id,{secure:true,type:"upload",resource_type:p.resource_type}):null}))});
+}));
+app.get("/api/share-preview-image",asyncRoute(async(_req,res)=>{
+ const imageUrl=await getHeaderPreviewImageUrl({pool,cloudinary,cloudinaryReady});
+ if(!imageUrl)return res.status(404).set("Cache-Control","public, max-age=60").json({error:"Nenhuma imagem ativa no cabeçalho do site."});
+ const image=await fetch(imageUrl);
+ if(!image.ok)return res.status(502).set("Cache-Control","no-store").json({error:"Não foi possível carregar a imagem do cabeçalho."});
+ const contentType=(image.headers.get("content-type")||"image/jpeg").split(";")[0];
+ if(!contentType.startsWith("image/"))return res.status(502).set("Cache-Control","no-store").json({error:"O arquivo do cabeçalho não é uma imagem válida."});
+ res.set("Content-Type",contentType).set("Cache-Control","public, max-age=300, s-maxage=300, stale-while-revalidate=600").set("X-Content-Type-Options","nosniff");
+ res.send(Buffer.from(await image.arrayBuffer()));
 }));
 app.get("/api/admin/promotions",auth,role("admin"),asyncRoute(async(_req,res)=>{
  const {rows}=await pool.query("SELECT p.id,p.title,p.description,p.placement,p.link_url,p.is_active,p.sort_order,p.media_asset_id,m.resource_type,m.public_id FROM site_promotions p JOIN media_assets m ON m.id=p.media_asset_id ORDER BY p.created_at DESC");res.json({promotions:rows});
