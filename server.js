@@ -99,7 +99,7 @@ app.get("/api/posts", asyncRoute(async (req,res) => {
     FROM posts p JOIN users u ON u.id=p.creator_id JOIN creator_profiles cp ON cp.user_id=u.id
     LEFT JOIN media_assets cover ON cover.id=p.cover_asset_id AND cover.is_public_preview=TRUE
     LEFT JOIN media_assets original ON original.id=p.media_asset_id
-    WHERE p.status='published' ORDER BY p.created_at DESC LIMIT 100`,[userId]);
+    WHERE p.status='published' ORDER BY p.created_at DESC`,[userId]);
   res.json({posts:rows.map(p=>({...p,cover_url:p.cover_public_id&&cloudinaryReady()?cloudinary.url(p.cover_public_id,{secure:true,type:"upload",resource_type:p.cover_resource_type||"image"}):null}))});
 }));
 app.post("/api/posts", auth, role("creator"), asyncRoute(async (req,res) => {
