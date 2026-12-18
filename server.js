@@ -92,14 +92,30 @@ app.post("/api/profile/avatar/complete",auth,asyncRoute(async(req,res)=>{
 }));
 
 
+
+app.post("/api/profile/cover/sign",auth,role("creator"),asyncRoute(async(req,res)=>{
+ if(!cloudinaryReady())return res.status(503).json({error:"Cloudinary não configurado no servidor."});
+ const timestamp=Math.floor(Date.now()/1000),folder="myfans/"+req.user.id+"/cover",params="folder="+folder+"&timestamp="+timestamp+"&type=upload",signature=crypto.createHash("sha1").update(params+process.env.CLOUDINARY_API_SECRET).digest("hex");
+ res.json({cloudName:process.env.CLOUDINARY_CLOUD_NAME,apiKey:process.env.CLOUDINARY_API_KEY,timestamp,folder,deliveryType:"upload",signature});
+}));
+app.post("/api/profile/cover/complete",auth,role("creator"),asyncRoute(async(req,res)=>{
+ if(!cloudinaryReady())return res.status(503).json({error:"Cloudinary não configurado."});
+ const d=z.object({publicId:z.string().min(1).max(500),secureUrl:z.string().url().max(2000),version:z.string().min(1).max(20),signature:z.string().regex(/^[a-f0-9]{40}$/)}).strict().parse(req.body);
+ const expected=crypto.createHash("sha1").update("public_id="+d.publicId+"&version="+d.version+process.env.CLOUDINARY_API_SECRET).digest("hex");
+ if(!crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(d.signature)))return res.status(400).json({error:"Assinatura de imagem inválida."});
+ if(!d.publicId.startsWith("myfans/"+req.user.id+"/cover/"))return res.status(403).json({error:"Imagem não pertence a esta conta."});
+ const {rows}=await pool.query("UPDATE creator_profiles SET cover_url=$1,cover_public_id=$2,updated_at=NOW() WHERE user_id=$3 RETURNING cover_url",[d.secureUrl,d.publicId,req.user.id]);
+ if(!rows[0])return res.status(404).json({error:"Perfil de criador não encontrado."});
+ res.json({coverUrl:rows[0].cover_url});
+}));
 app.get("/api/creators", asyncRoute(async (_req,res) => {
-  const { rows } = await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,p.avatar_url,p.cover_url,p.monthly_price_cents,p.call_price_cents,p.is_verified,
+  const { rows } = await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,COALESCE(NULLIF(p.avatar_url,''),u.avatar_url) AS avatar_url,p.cover_url,p.monthly_price_cents,p.call_price_cents,p.is_verified,
     (SELECT COUNT(*) FROM subscriptions s WHERE s.creator_id=u.id AND s.status='active')::int AS subscribers
     FROM users u JOIN creator_profiles p ON p.user_id=u.id WHERE u.status='active' ORDER BY p.is_verified DESC,u.created_at DESC LIMIT 60`);
   res.json({ creators:rows });
 }));
 app.get("/api/creators/:slug", asyncRoute(async (req,res) => {
-  const { rows } = await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,p.avatar_url,p.cover_url,p.monthly_price_cents,p.is_verified
+  const { rows } = await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,COALESCE(NULLIF(p.avatar_url,''),u.avatar_url) AS avatar_url,p.cover_url,p.monthly_price_cents,p.is_verified
     FROM users u JOIN creator_profiles p ON p.user_id=u.id WHERE p.slug=$1 AND u.status='active'`, [req.params.slug]);
   if (!rows[0]) return res.status(404).json({ error:"Criador não encontrado." });
   res.json({ creator:rows[0] });
