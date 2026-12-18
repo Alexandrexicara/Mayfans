@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node migrate.js && node server.js",
     "dev": "node --watch server.js",
-    "prestart": "node --check server.js && node --check app.js"
+    "prestart": "node --check server.js && node --check app.js && node --check identity-routes.js",
+    "test": "node --test"
   },
   "engines": {
     "node": ">=20"

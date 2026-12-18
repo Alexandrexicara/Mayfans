@@ -212,6 +212,7 @@ CREATE TABLE IF NOT EXISTS site_promotions (
 CREATE INDEX IF NOT EXISTS site_promotions_active_idx ON site_promotions(is_active,placement,sort_order,created_at DESC);
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_status VARCHAR(24) NOT NULL DEFAULT 'approved' CHECK (verification_status IN ('approved','pending','pending_review','rejected'));
+ALTER TABLE users ADD COLUMN IF NOT EXISTS identity_feedback TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS cpf_hash CHAR(64);
 CREATE UNIQUE INDEX IF NOT EXISTS users_cpf_hash_unique ON users(cpf_hash) WHERE cpf_hash IS NOT NULL;
 CREATE TABLE IF NOT EXISTS identity_reviews (

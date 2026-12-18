@@ -41,7 +41,13 @@ STUN público é usado como fallback inicial. TURN é recomendado para redes com
 - Chamadas/lives: testar em dois dispositivos e redes diferentes; configurar TURN. A live é P2P em malha, limitada a cinco espectadores e não substitui infraestrutura de streaming escalável/CDN.
 - Mercado Pago: fluxo de assinatura em duas cobranças independentes — comissão da plataforma e, após confirmação, pagamento integral ao criador conectado por OAuth. O conteúdo só é liberado após webhook autenticado confirmar ambas as cobranças.
 - O checkout permite Pix e cartão na preferência do Mercado Pago. A recorrência automática, reembolsos administrativos e saques ainda não estão implementados; a cobrança de assinatura atual é por ciclo manual.
-- Moderação, denúncias, verificação documental de identidade/idade, notificações e revisão jurídica ainda precisam ser concluídas.
+- A verificação documental faz pré-análise visual via NVIDIA e exige revisão humana final. E-mails de rejeição dependem da configuração do Resend; a IA não atesta autenticidade oficial nem identidade biométrica.
+
+## Verificação documental de identidade
+
+O serviço de visão da NVIDIA faz somente uma pré-análise de legibilidade, tipo de documento e correspondência de CPF/data de nascimento; ele não autentica documentos em bases oficiais e não prova que o portador é a pessoa retratada. Toda aprovação final permanece com um administrador. Configure `NVIDIA_API_KEY`, `NVIDIA_VISION_MODEL` e `NVIDIA_VISION_MIN_CONFIDENCE`. O código bloqueia o envio de documentos reais enquanto `NVIDIA_AI_ENTERPRISE_LICENSE=true` não estiver explicitamente configurado após confirmação de licença/uso apropriada.
+
+Rejeições automáticas ou administrativas mostram o motivo ao usuário e permitem novo envio. O e-mail de orientação usa Resend e requer `RESEND_API_KEY` e `IDENTITY_EMAIL_FROM` (remetente verificado); sem esses valores, a plataforma registra a decisão e informa que o e-mail não foi enviado. Nunca envie documentos anexados por e-mail.
 
 ## Rotas principais adicionadas
 - `GET|POST /api/messages/:userId`
