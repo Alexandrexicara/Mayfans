@@ -217,7 +217,7 @@ CREATE TABLE IF NOT EXISTS identity_reviews (
 );
 
 
--- Creator-controlled monetization: zero means free/included; paid values start at R$ 1,00.
+-- Creator-controlled monetization: zero means free or included, paid values start at R$ 1,00.
 ALTER TABLE creator_profiles ALTER COLUMN monthly_price_cents SET DEFAULT 0;
 ALTER TABLE creator_profiles DROP CONSTRAINT IF EXISTS creator_profiles_monthly_price_cents_check;
 ALTER TABLE creator_profiles ADD CONSTRAINT creator_profiles_monthly_price_cents_check CHECK(monthly_price_cents BETWEEN 0 AND 1000000);
