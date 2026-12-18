@@ -263,3 +263,4 @@ CREATE TABLE IF NOT EXISTS deleted_account_audit (id UUID PRIMARY KEY DEFAULT ge
 CREATE INDEX IF NOT EXISTS deleted_account_audit_deleted_idx ON deleted_account_audit(deleted_at DESC);
 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_public_id TEXT;
+ALTER TABLE creator_profiles ADD COLUMN IF NOT EXISTS cover_public_id TEXT;
