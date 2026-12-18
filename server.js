@@ -141,14 +141,14 @@ app.patch("/api/admin/payouts/:id",auth,role("admin"),asyncRoute(async(req,res)=
 
 app.get("/api/site-promotions",asyncRoute(async(_req,res)=>{
  const {rows}=await pool.query("SELECT p.id,p.title,p.description,p.placement,p.link_url,p.sort_order,m.public_id,m.resource_type FROM site_promotions p JOIN media_assets m ON m.id=p.media_asset_id WHERE p.is_active=TRUE ORDER BY p.sort_order ASC,p.created_at DESC");
- res.json({promotions:rows.map(p=>({...p,media_url:cloudinaryReady()&&process.env.CLOUDINARY_AUTH_TOKEN_KEY?cloudinary.url(p.public_id,{secure:true,sign_url:true,type:"authenticated",resource_type:p.resource_type,auth_token:{key:process.env.CLOUDINARY_AUTH_TOKEN_KEY,duration:3600}}):null}))});
+ res.json({promotions:rows.map(p=>({...p,media_url:cloudinaryReady()?cloudinary.url(p.public_id,{secure:true,type:"upload",resource_type:p.resource_type}):null}))});
 }));
 app.get("/api/admin/promotions",auth,role("admin"),asyncRoute(async(_req,res)=>{
  const {rows}=await pool.query("SELECT p.id,p.title,p.description,p.placement,p.link_url,p.is_active,p.sort_order,p.media_asset_id,m.resource_type,m.public_id FROM site_promotions p JOIN media_assets m ON m.id=p.media_asset_id ORDER BY p.created_at DESC");res.json({promotions:rows});
 }));
 app.post("/api/admin/promotions/media/sign",auth,role("admin"),asyncRoute(async(req,res)=>{
  if(!cloudinaryReady())return res.status(503).json({error:"Configure o Cloudinary no Render antes de enviar imagens e vídeos."});
- const d=z.object({resourceType:z.enum(["image","video"]).default("image")}).parse(req.body||{}),timestamp=Math.floor(Date.now()/1000),folder="myfans/site-promotions/"+req.user.id,deliveryType="authenticated",params="folder="+folder+"&timestamp="+timestamp+"&type="+deliveryType,signature=crypto.createHash("sha1").update(params+process.env.CLOUDINARY_API_SECRET).digest("hex");
+ const d=z.object({resourceType:z.enum(["image","video"]).default("image")}).parse(req.body||{}),timestamp=Math.floor(Date.now()/1000),folder="myfans/site-promotions/"+req.user.id,deliveryType="upload",params="folder="+folder+"&timestamp="+timestamp+"&type="+deliveryType,signature=crypto.createHash("sha1").update(params+process.env.CLOUDINARY_API_SECRET).digest("hex");
  res.json({cloudName:process.env.CLOUDINARY_CLOUD_NAME,apiKey:process.env.CLOUDINARY_API_KEY,timestamp,folder,resourceType:d.resourceType,deliveryType,signature});
 }));
 app.post("/api/admin/promotions/media/complete",auth,role("admin"),asyncRoute(async(req,res)=>{
