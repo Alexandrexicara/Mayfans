@@ -91,17 +91,23 @@ app.patch("/api/creator/profile", auth, role("creator"), asyncRoute(async (req,r
 app.get("/api/posts", asyncRoute(async (req,res) => {
   const userId = req.headers.authorization ? (()=>{try{return jwt.verify(req.headers.authorization.replace(/^Bearer\s+/i,""),process.env.JWT_SECRET).sub}catch{return null}})() : null;
   const { rows } = await pool.query(`SELECT p.id,p.caption,p.visibility,p.price_cents,p.created_at,u.id AS creator_id,u.display_name,cp.slug,
+    cover.public_id AS cover_public_id,cover.resource_type AS cover_resource_type,
     CASE WHEN (p.price_cents=0 AND (p.visibility='public' OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=p.creator_id AND s.subscriber_id=$1 AND s.status='active'))) OR p.creator_id=$1 OR EXISTS(SELECT 1 FROM content_purchases cpur WHERE cpur.post_id=p.id AND cpur.buyer_id=$1 AND cpur.status='paid') THEN p.media_url ELSE NULL END AS media_url,
     CASE WHEN (p.price_cents=0 AND (p.visibility='public' OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=p.creator_id AND s.subscriber_id=$1 AND s.status='active'))) OR p.creator_id=$1 OR EXISTS(SELECT 1 FROM content_purchases cpur WHERE cpur.post_id=p.id AND cpur.buyer_id=$1 AND cpur.status='paid') THEN p.media_asset_id ELSE NULL END AS media_asset_id,
+    CASE WHEN (p.price_cents=0 AND (p.visibility='public' OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=p.creator_id AND s.subscriber_id=$1 AND s.status='active'))) OR p.creator_id=$1 OR EXISTS(SELECT 1 FROM content_purchases cpur WHERE cpur.post_id=p.id AND cpur.buyer_id=$1 AND cpur.status='paid') THEN original.resource_type ELSE NULL END AS media_resource_type,
     CASE WHEN (p.price_cents=0 AND (p.visibility='public' OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=p.creator_id AND s.subscriber_id=$1 AND s.status='active'))) OR p.creator_id=$1 OR EXISTS(SELECT 1 FROM content_purchases cpur WHERE cpur.post_id=p.id AND cpur.buyer_id=$1 AND cpur.status='paid') THEN true ELSE false END AS can_view
     FROM posts p JOIN users u ON u.id=p.creator_id JOIN creator_profiles cp ON cp.user_id=u.id
-    WHERE p.status='published' ORDER BY p.created_at DESC LIMIT 50`,[userId]);
-  res.json({posts:rows});
+    LEFT JOIN media_assets cover ON cover.id=p.cover_asset_id AND cover.is_public_preview=TRUE
+    LEFT JOIN media_assets original ON original.id=p.media_asset_id
+    WHERE p.status='published' ORDER BY p.created_at DESC LIMIT 100`,[userId]);
+  res.json({posts:rows.map(p=>({...p,cover_url:p.cover_public_id&&cloudinaryReady()?cloudinary.url(p.cover_public_id,{secure:true,type:"upload",resource_type:p.cover_resource_type||"image"}):null}))});
 }));
 app.post("/api/posts", auth, role("creator"), asyncRoute(async (req,res) => {
-  const data=z.object({ caption:z.string().trim().min(1).max(3000), visibility:z.enum(["public","subscribers"]), priceCents:z.number().int().min(0).max(100000000).refine(v=>v===0||v>=100,"O preço avulso mínimo é R$ 1,00."), mediaUrl:z.string().url().max(2000).optional(),mediaAssetId:z.string().uuid().optional() }).parse(req.body);
-  if(data.mediaAssetId){const asset=await pool.query("SELECT id FROM media_assets WHERE id=$1 AND owner_id=$2",[data.mediaAssetId,req.user.id]);if(!asset.rowCount)return res.status(403).json({error:"Arquivo não pertence a este criador."});}
-  const { rows }=await pool.query("INSERT INTO posts(creator_id,caption,visibility,price_cents,media_url,media_asset_id) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,caption,visibility,price_cents,created_at,media_asset_id",[req.user.id,data.caption,data.visibility,data.priceCents,data.mediaUrl||null,data.mediaAssetId||null]);
+  const data=z.object({ caption:z.string().trim().min(1).max(3000), visibility:z.enum(["public","subscribers"]), priceCents:z.number().int().min(0).max(100000000).refine(v=>v===0||v>=100,"O preço avulso mínimo é R$ 1,00."), mediaUrl:z.string().url().max(2000).optional(),mediaAssetId:z.string().uuid().optional(),coverAssetId:z.string().uuid().optional() }).parse(req.body);
+  if(Boolean(data.mediaAssetId)!==Boolean(data.coverAssetId))return res.status(400).json({error:"Envie o arquivo original e sua capa antes de publicar."});
+  if(data.mediaAssetId){const asset=await pool.query("SELECT id FROM media_assets WHERE id=$1 AND owner_id=$2 AND is_public_preview=FALSE",[data.mediaAssetId,req.user.id]);if(!asset.rowCount)return res.status(403).json({error:"Arquivo original não pertence a este criador."});}
+  if(data.coverAssetId){const cover=await pool.query("SELECT id FROM media_assets WHERE id=$1 AND owner_id=$2 AND is_public_preview=TRUE AND resource_type='image'",[data.coverAssetId,req.user.id]);if(!cover.rowCount)return res.status(403).json({error:"A capa deve ser uma imagem enviada por este criador."});}
+  const { rows }=await pool.query("INSERT INTO posts(creator_id,caption,visibility,price_cents,media_url,media_asset_id,cover_asset_id) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,caption,visibility,price_cents,created_at,media_asset_id,cover_asset_id",[req.user.id,data.caption,data.visibility,data.priceCents,data.mediaUrl||null,data.mediaAssetId||null,data.coverAssetId||null]);
   res.status(201).json({post:rows[0]});
 }));
 app.post("/api/subscriptions/request", auth, role("fan"), asyncRoute(async (req,res) => {
@@ -231,26 +237,31 @@ app.delete("/api/calendar/:id",auth,role("creator"),asyncRoute(async(req,res)=>{
 }));
 app.post("/api/media/sign",auth,role("creator"),asyncRoute(async(req,res)=>{
   if(!cloudinaryReady()) return res.status(503).json({error:"Cloudinary ainda não foi configurado no Render."});
-  const d=z.object({resourceType:z.enum(["image","video"]).default("image")}).parse(req.body||{});
-  const timestamp=Math.floor(Date.now()/1000), folder="myfans/"+req.user.id;
-  const deliveryType="authenticated";
+  const d=z.object({resourceType:z.enum(["image","video"]).default("image"),purpose:z.enum(["original","cover"]).default("original")}).parse(req.body||{});
+  if(d.purpose==="cover"&&d.resourceType!=="image")return res.status(400).json({error:"A capa deve ser uma imagem."});
+  const timestamp=Math.floor(Date.now()/1000), folder=d.purpose==="cover"?"myfans/"+req.user.id+"/covers":"myfans/"+req.user.id;
+  const deliveryType=d.purpose==="cover"?"upload":"authenticated";
   const params="folder="+folder+"&timestamp="+timestamp+"&type="+deliveryType;
   const signature=crypto.createHash("sha1").update(params+process.env.CLOUDINARY_API_SECRET).digest("hex");
   res.json({cloudName:process.env.CLOUDINARY_CLOUD_NAME,apiKey:process.env.CLOUDINARY_API_KEY,timestamp,folder,resourceType:d.resourceType,deliveryType,signature});
 }));
 app.post("/api/media/complete",auth,role("creator"),asyncRoute(async(req,res)=>{
   if(!cloudinaryReady()) return res.status(503).json({error:"Cloudinary ainda não foi configurado."});
-  const d=z.object({publicId:z.string().min(1).max(500),secureUrl:z.string().url().max(2000),version:z.string().regex(/^\d+$/),signature:z.string().regex(/^[a-f0-9]{40}$/),resourceType:z.enum(["image","video"])}).parse(req.body);
+  const d=z.object({publicId:z.string().min(1).max(500),secureUrl:z.string().url().max(2000),version:z.string().regex(/^\d+$/),signature:z.string().regex(/^[a-f0-9]{40}$/),resourceType:z.enum(["image","video"]),purpose:z.enum(["original","cover"]).default("original")}).parse(req.body);
+  if(d.purpose==="cover"&&d.resourceType!=="image")return res.status(400).json({error:"A capa deve ser uma imagem."});
   const expected=crypto.createHash("sha1").update("public_id="+d.publicId+"&version="+d.version+process.env.CLOUDINARY_API_SECRET).digest("hex");
   if(!crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(d.signature))) return res.status(400).json({error:"Assinatura de mídia inválida."});
-  if(!d.publicId.startsWith("myfans/"+req.user.id+"/")) return res.status(403).json({error:"Arquivo não pertence a este criador."});
-  const {rows}=await pool.query("INSERT INTO media_assets(owner_id,public_id,secure_url,resource_type) VALUES($1,$2,$3,$4) RETURNING id,public_id,secure_url,resource_type,created_at",[req.user.id,d.publicId,d.secureUrl,d.resourceType]);
+  const expectedFolder=d.purpose==="cover"?"myfans/"+req.user.id+"/covers/":"myfans/"+req.user.id+"/";
+  if(!d.publicId.startsWith(expectedFolder)) return res.status(403).json({error:"Arquivo não pertence a este criador ou finalidade."});
+  const isPreview=d.purpose==="cover";
+  const {rows}=await pool.query("INSERT INTO media_assets(owner_id,public_id,secure_url,resource_type,is_public_preview) VALUES($1,$2,$3,$4,$5) RETURNING id,public_id,secure_url,resource_type,created_at",[req.user.id,d.publicId,d.secureUrl,d.resourceType,isPreview]);
   res.status(201).json({asset:{id:rows[0].id,resourceType:rows[0].resource_type,createdAt:rows[0].created_at}});
 }));
 app.get("/api/media/:id/delivery",auth,asyncRoute(async(req,res)=>{
- if(!process.env.CLOUDINARY_AUTH_TOKEN_KEY)return res.status(503).json({error:"Configure CLOUDINARY_AUTH_TOKEN_KEY para liberar mídia privada com validade curta."});
- const {rows}=await pool.query("SELECT ma.id,ma.owner_id,ma.public_id,ma.resource_type,p.creator_id,p.visibility FROM media_assets ma LEFT JOIN posts p ON p.media_asset_id=ma.id AND p.status='published' WHERE ma.id=$1",[req.params.id]);
+ const {rows}=await pool.query("SELECT ma.id,ma.owner_id,ma.public_id,ma.resource_type,ma.is_public_preview,p.creator_id,p.visibility FROM media_assets ma LEFT JOIN posts p ON p.media_asset_id=ma.id AND p.status='published' WHERE ma.id=$1",[req.params.id]);
  const asset=rows[0];if(!asset)return res.status(404).json({error:"Mídia não encontrada."});
+ if(asset.is_public_preview)return res.status(400).json({error:"Esta é uma capa pública; não é o arquivo original."});
+ if(!process.env.CLOUDINARY_AUTH_TOKEN_KEY)return res.status(503).json({error:"Configure CLOUDINARY_AUTH_TOKEN_KEY para liberar mídia privada com validade curta."});
  let allowed=asset.owner_id===req.user.id;
  if(!allowed&&asset.creator_id){const post=await pool.query("SELECT id,price_cents,visibility FROM posts WHERE media_asset_id=$1 AND creator_id=$2 AND status='published'",[asset.id,asset.creator_id]);if(post.rows[0]){const p=post.rows[0];allowed=(Number(p.price_cents||0)===0&&(p.visibility==="public"||(p.visibility==="subscribers"&&await isMember(asset.creator_id,req.user.id))))||Boolean((await pool.query("SELECT 1 FROM content_purchases WHERE post_id=$1 AND buyer_id=$2 AND status='paid'",[p.id,req.user.id])).rowCount)}}
  if(!allowed)return res.status(403).json({error:"Você não tem acesso a esta mídia."});
