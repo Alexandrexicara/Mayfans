@@ -31,7 +31,7 @@ const auth = asyncRoute(async (req,res,next) => {
     if (!rows[0]) return res.status(401).json({ error: "Sessão inválida." });
     req.user = rows[0];
     if (rows[0].status !== "active") return res.status(403).json({error:"Esta conta está suspensa. Contate a administração."});
-    if (rows[0].role !== "admin" && rows[0].verification_status !== "approved" && !rows[0].admin_access_granted && !["/api/me","/api/identity/status","/api/identity/submit"].includes(req.path)) return res.status(403).json({error:"Identidade pendente. Conclua a verificação ou aguarde liberação manual do administrador.",verificationStatus:rows[0].verification_status});
+    if (rows[0].role !== "admin" && rows[0].verification_status !== "approved" && !rows[0].admin_access_granted && !["/api/me","/api/profile","/api/profile/password","/api/profile/avatar/sign","/api/profile/avatar/complete","/api/identity/status","/api/identity/submit"].includes(req.path)) return res.status(403).json({error:"Identidade pendente. Conclua a verificação ou aguarde liberação manual do administrador.",verificationStatus:rows[0].verification_status});
     if (rows[0].role !== "admin" && rows[0].verification_status !== "approved" && rows[0].admin_access_granted && (/^\/api\/payments\//.test(req.path) || /^\/api\/creator\/mercadopago\//.test(req.path) || /^\/api\/payouts(?:\/|$)/.test(req.path))) return res.status(403).json({error:"Acesso de teste liberado. Pagamentos, conexão financeira e saques ficam bloqueados até a aprovação da identidade."});
     next();
   } catch { return res.status(401).json({ error: "Sessão inválida ou expirada." }); }
@@ -88,7 +88,7 @@ app.post("/api/profile/avatar/complete",auth,asyncRoute(async(req,res)=>{
  const expected=crypto.createHash("sha1").update("public_id="+d.publicId+"&version="+d.version+process.env.CLOUDINARY_API_SECRET).digest("hex");
  if(!crypto.timingSafeEqual(Buffer.from(expected),Buffer.from(d.signature)))return res.status(400).json({error:"Assinatura de imagem inválida."});
  if(!d.publicId.startsWith("myfans/"+req.user.id+"/avatar/"))return res.status(403).json({error:"Imagem não pertence a esta conta."});
- const {rows}=await pool.query("UPDATE users SET avatar_url=$1 WHERE id=$2 RETURNING avatar_url",[d.secureUrl]);res.json({avatarUrl:rows[0].avatar_url});
+ const {rows}=await pool.query("UPDATE users SET avatar_url=$1 WHERE id=$2 RETURNING avatar_url",[d.secureUrl]);if(req.user.role==="creator")await pool.query("UPDATE creator_profiles SET avatar_url=$1,updated_at=NOW() WHERE user_id=$2",[d.secureUrl,req.user.id]);res.json({avatarUrl:rows[0].avatar_url});
 }));
 
 
