@@ -30,6 +30,7 @@ const auth = asyncRoute(async (req,res,next) => {
     const { rows } = await pool.query("SELECT id,email,display_name,role,created_at,verification_status FROM users WHERE id=$1", [payload.sub]);
     if (!rows[0]) return res.status(401).json({ error: "Sessão inválida." });
     req.user = rows[0];
+    if (rows[0].status !== "active") return res.status(403).json({error:"Esta conta está suspensa. Contate a administração."});
     if (rows[0].role !== "admin" && rows[0].verification_status !== "approved" && !["/api/me","/api/identity/status","/api/identity/submit"].includes(req.path)) return res.status(403).json({error:"Identidade pendente. Conclua a verificação para acessar o MyFans.",verificationStatus:rows[0].verification_status});
     next();
   } catch { return res.status(401).json({ error: "Sessão inválida ou expirada." }); }
@@ -112,13 +113,17 @@ app.post("/api/subscriptions/request", auth, role("fan"), asyncRoute(async (req,
   res.status(202).json({subscription:result.rows[0],message:"Solicitação registrada. A assinatura só será ativada após confirmação real do pagamento pelo provedor."});
 }));
 app.get("/api/admin/summary",auth,role("admin"),asyncRoute(async (_req,res)=>{
-  const [users,creators,posts,pending]=await Promise.all([
+  const [users,creators,fans,posts,pending,approved,revenue,payouts]=await Promise.all([
     pool.query("SELECT COUNT(*)::int AS total FROM users"),
     pool.query("SELECT COUNT(*)::int AS total FROM users WHERE role='creator'"),
-    pool.query("SELECT COUNT(*)::int AS total FROM posts"),
-    pool.query("SELECT COUNT(*)::int AS total FROM subscriptions WHERE status='pending_payment'")
+    pool.query("SELECT COUNT(*)::int AS total FROM users WHERE role='fan'"),
+    pool.query("SELECT COUNT(*)::int AS total FROM posts WHERE status='published'"),
+    pool.query("SELECT COUNT(*)::int AS total FROM subscriptions WHERE status='pending_payment'"),
+    pool.query("SELECT COUNT(*)::int AS total FROM payment_transactions WHERE status='approved'"),
+    pool.query("SELECT COALESCE(SUM(amount_cents),0)::bigint AS total FROM payment_transactions WHERE status='approved'"),
+    pool.query("SELECT COUNT(*)::int AS total FROM payout_requests WHERE status IN ('requested','processing')")
   ]);
-  res.json({users:users.rows[0].total,creators:creators.rows[0].total,posts:posts.rows[0].total,pendingPayments:pending.rows[0].total});
+  res.json({users:users.rows[0].total,creators:creators.rows[0].total,fans:fans.rows[0].total,posts:posts.rows[0].total,pendingPayments:pending.rows[0].total,approvedPayments:approved.rows[0].total,approvedRevenueCents:Number(revenue.rows[0].total),pendingPayouts:payouts.rows[0].total});
 }));
 
 app.get("/api/admin/users",auth,role("admin"),asyncRoute(async(_req,res)=>{const q=await pool.query("SELECT id,email,display_name,role,status,verification_status,created_at FROM users ORDER BY created_at DESC LIMIT 1000");res.json({users:q.rows})}));
