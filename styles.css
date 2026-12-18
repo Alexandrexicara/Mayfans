@@ -50,3 +50,70 @@ dialog[open]{border:1px solid var(--line);border-radius:18px;background:#171020;
  #register-form{width:min(100%,900px);grid-template-columns:repeat(2,minmax(0,1fr))}
  #login-form{width:min(100%,520px)}
 }
+
+
+/* MyFans responsive layout hardening */
+:root{scroll-padding-top:90px}
+img,video,iframe{max-width:100%}
+#app{width:100%;min-width:0;overflow-x:clip}
+.container,.dashboard,.home-layout,.home-main,.panel,.auth-card{min-width:0}
+.container{width:min(100%,1208px)}
+button,input,select,textarea{max-width:100%}
+input,select,textarea{min-width:0}
+.panel form,.panel form label{min-width:0}
+.panel input[type="file"]{display:block;width:100%;white-space:normal;overflow-wrap:anywhere}
+.dash-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.creator-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))}
+.home-layout{grid-template-columns:minmax(0,1fr) minmax(0,3fr) minmax(0,1fr)}
+.admin-dashboard,.admin-workspace,.table-wrap{min-width:0;max-width:100%}
+.modal,.modal-card,.modal-content,.modal-dialog,.modal-body,.modal-container,
+[role="dialog"],dialog[open],[data-modal],[data-modal-content]{
+ box-sizing:border-box;min-width:0;max-width:calc(100vw - 32px)
+}
+.modal-backdrop,.modal-overlay,.modal,.overlay,[data-modal-overlay]{
+ overscroll-behavior:contain
+}
+.modal,.modal-card,.modal-content,.modal-dialog,.modal-body,.modal-container,
+[role="dialog"],dialog[open],[data-modal-content]{
+ max-height:calc(100dvh - 32px);overflow:auto;overscroll-behavior:contain
+}
+@media(min-width:781px){
+ .top{flex-wrap:nowrap;min-width:0}
+ .top nav{min-width:0;flex-wrap:wrap}
+ .container{padding-left:24px;padding-right:24px}
+ .dashboard{width:100%}
+ .auth-wrap{width:100%;align-items:flex-start}
+ .auth-card{max-width:min(100%,900px)}
+ .modal,.modal-card,.modal-content,.modal-dialog,.modal-container,
+ [role="dialog"],dialog[open],[data-modal-content]{
+  width:min(900px,calc(100vw - 48px));margin:24px auto
+ }
+}
+@media(max-width:780px){
+ .top{height:auto;min-height:68px;gap:8px;align-items:center}
+ .top-actions{gap:6px}
+ .container{padding-left:14px;padding-right:14px}
+ .dash-grid,.home-layout{grid-template-columns:minmax(0,1fr)}
+ .panel{padding:16px}
+ .dashboard{padding:28px 0}
+ .dashboard h1{font-size:clamp(30px,8vw,42px);letter-spacing:-1px}
+ .stats-grid,.admin-dashboard .stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .admin-nav{max-width:100%;overflow-x:auto}
+ .admin-nav .btn{flex:0 0 auto;white-space:nowrap}
+ .modal-backdrop,.modal-overlay,.overlay,[data-modal-overlay]{
+  position:fixed;inset:0;display:flex;align-items:flex-start;justify-content:center;padding:12px;overflow-y:auto
+ }
+ .modal,.modal-card,.modal-content,.modal-dialog,.modal-container,
+ [role="dialog"],dialog[open],[data-modal-content]{
+  width:100%;max-width:100%;max-height:calc(100dvh - 24px);margin:auto;overflow:auto
+ }
+}
+@media(max-width:480px){
+ .hero h1{font-size:clamp(34px,10vw,46px);letter-spacing:-1.5px}
+ .hero-cta .btn,.call-controls .btn{width:100%}
+ .stats-grid,.admin-dashboard .stats-grid{grid-template-columns:minmax(0,1fr)}
+ .section-head h2{font-size:26px}
+ .auth-card{padding:20px}
+ .admin-dashboard .admin-nav{flex-wrap:nowrap}
+ .promo-side{grid-template-columns:minmax(0,1fr)}
+}
