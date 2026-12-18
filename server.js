@@ -247,7 +247,7 @@ app.get("/api/media/:id/delivery",auth,asyncRoute(async(req,res)=>{
  const {rows}=await pool.query("SELECT ma.id,ma.owner_id,ma.public_id,ma.resource_type,p.creator_id,p.visibility FROM media_assets ma LEFT JOIN posts p ON p.media_asset_id=ma.id AND p.status='published' WHERE ma.id=$1",[req.params.id]);
  const asset=rows[0];if(!asset)return res.status(404).json({error:"Mídia não encontrada."});
  let allowed=asset.owner_id===req.user.id;
- if(!allowed&&asset.creator_id){allowed=asset.visibility==="public"||(asset.visibility==="subscribers"&&await isMember(asset.creator_id,req.user.id));}
+ if(!allowed&&asset.creator_id){const post=await pool.query("SELECT id,price_cents,visibility FROM posts WHERE media_asset_id=$1 AND creator_id=$2 AND status='published'",[asset.id,asset.creator_id]);if(post.rows[0]){const p=post.rows[0];allowed=(Number(p.price_cents||0)===0&&(p.visibility==="public"||(p.visibility==="subscribers"&&await isMember(asset.creator_id,req.user.id))))||Boolean((await pool.query("SELECT 1 FROM content_purchases WHERE post_id=$1 AND buyer_id=$2 AND status='paid'",[p.id,req.user.id])).rowCount)}}
  if(!allowed)return res.status(403).json({error:"Você não tem acesso a esta mídia."});
  const url=cloudinary.url(asset.public_id,{secure:true,sign_url:true,type:"authenticated",resource_type:asset.resource_type,auth_token:{key:process.env.CLOUDINARY_AUTH_TOKEN_KEY,duration:300}});
  res.json({url,expiresIn:300});
@@ -300,15 +300,15 @@ app.get("/api/calls/:id/signals",auth,asyncRoute(async(req,res)=>{
 
 
 app.get("/api/lives",auth,asyncRoute(async(req,res)=>{
- const {rows}=await pool.query(`SELECT l.id,l.creator_id,l.title,l.description,l.visibility,l.started_at,u.display_name,
+ const {rows}=await pool.query(`SELECT l.id,l.creator_id,l.title,l.description,l.visibility,l.ticket_price_cents,l.started_at,u.display_name,
   (SELECT COUNT(*)::int FROM live_participants p WHERE p.live_id=l.id AND p.last_seen_at>NOW()-INTERVAL '2 minutes') AS viewers
   FROM live_sessions l JOIN users u ON u.id=l.creator_id WHERE l.status='live' AND (l.visibility='public' OR l.creator_id=$1 OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=l.creator_id AND s.subscriber_id=$1 AND s.status='active'))
   ORDER BY l.started_at DESC LIMIT 50`,[req.user.id]);
  res.json({lives:rows});
 }));
 app.post("/api/lives",auth,role("creator"),asyncRoute(async(req,res)=>{
- const d=z.object({title:z.string().trim().min(3).max(160),description:z.string().max(1000).optional(),visibility:z.enum(["public","subscribers"]).default("subscribers")}).parse(req.body);
- const {rows}=await pool.query("INSERT INTO live_sessions(creator_id,title,description,visibility) VALUES($1,$2,$3,$4) RETURNING id,creator_id,title,description,visibility,status,started_at",[req.user.id,d.title,d.description||"",d.visibility]);
+ const d=z.object({title:z.string().trim().min(3).max(160),description:z.string().max(1000).optional(),visibility:z.enum(["public","subscribers"]).default("subscribers"),ticketPriceCents:z.number().int().min(0).max(100000000).default(0)}).parse(req.body);
+ const {rows}=await pool.query("INSERT INTO live_sessions(creator_id,title,description,visibility,ticket_price_cents) VALUES($1,$2,$3,$4,$5) RETURNING id,creator_id,title,description,visibility,ticket_price_cents,status,started_at",[req.user.id,d.title,d.description||"",d.visibility,d.ticketPriceCents]);
  await pool.query("INSERT INTO live_participants(live_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING",[rows[0].id,req.user.id]);
  res.status(201).json({live:rows[0]});
 }));
@@ -316,6 +316,7 @@ app.post("/api/lives/:id/join",auth,asyncRoute(async(req,res)=>{
  const {rows}=await pool.query("SELECT * FROM live_sessions WHERE id=$1 AND status='live'",[req.params.id]);
  const live=rows[0]; if(!live)return res.status(404).json({error:"Transmissão não encontrada ou encerrada."});
  if(live.creator_id!==req.user.id && live.visibility!=="public" && !(await isMember(live.creator_id,req.user.id)))return res.status(403).json({error:"Assinatura ativa necessária para assistir."});
+  if(live.creator_id!==req.user.id && Number(live.ticket_price_cents||0)>0){const paid=await pool.query("SELECT 1 FROM content_purchases WHERE live_id=$1 AND buyer_id=$2 AND status='paid'",[live.id,req.user.id]);if(!paid.rowCount)return res.status(402).json({error:"Esta live exige ingresso. Compre o acesso antes de assistir.",ticketPriceCents:live.ticket_price_cents});}
  const count=await pool.query("SELECT COUNT(*)::int AS n FROM live_participants WHERE live_id=$1",[live.id]); if(live.creator_id!==req.user.id && count.rows[0].n>=6)return res.status(409).json({error:"Esta transmissão atingiu o limite de 5 espectadores simultâneos."});
  await pool.query("INSERT INTO live_participants(live_id,user_id) VALUES($1,$2) ON CONFLICT(live_id,user_id) DO UPDATE SET last_seen_at=NOW()",[live.id,req.user.id]);
  res.json({live:{id:live.id,creatorId:live.creator_id,title:live.title,visibility:live.visibility}});
