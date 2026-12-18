@@ -7,6 +7,7 @@ const jwt = require("jsonwebtoken");
 const { Pool } = require("pg");
 const { z } = require("zod");
 const { v2: cloudinary } = require("cloudinary");
+const multer = require("multer");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -161,7 +162,6 @@ app.post("/api/admin/bootstrap",rateLimit({windowMs:3600000,limit:5}),asyncRoute
 }));
 
 const crypto = require("crypto");
-const multer = require("multer");
 const isMember = async (creatorId, fanId) => {
   const q=await pool.query("SELECT 1 FROM subscriptions WHERE creator_id=$1 AND subscriber_id=$2 AND status='active' LIMIT 1",[creatorId,fanId]);
   return q.rowCount>0;
