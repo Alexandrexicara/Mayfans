@@ -77,6 +77,7 @@ app.get("/api/creators/:slug", asyncRoute(async (req,res) => {
   if (!rows[0]) return res.status(404).json({ error:"Criador não encontrado." });
   res.json({ creator:rows[0] });
 }));
+app.get("/api/creator/profile",auth,role("creator"),asyncRoute(async(req,res)=>{const q=await pool.query("SELECT bio,monthly_price_cents,call_price_cents,avatar_url,cover_url FROM creator_profiles WHERE user_id=$1",[req.user.id]);res.json({profile:q.rows[0]||null})}));
 app.patch("/api/creator/profile", auth, role("creator"), asyncRoute(async (req,res) => {
   const data=z.object({ bio:z.string().max(1000).optional(), monthlyPriceCents:z.number().int().min(500).max(1000000).optional(), callPriceCents:z.number().int().min(0).max(100000000).refine(v=>v===0||v>=100).optional(), avatarUrl:z.string().url().max(2000).optional(), coverUrl:z.string().url().max(2000).optional() }).parse(req.body);
   const fields=[], values=[]; let i=1;
