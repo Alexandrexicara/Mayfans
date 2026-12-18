@@ -97,7 +97,7 @@ app.get("/api/posts", asyncRoute(async (req,res) => {
   res.json({posts:rows});
 }));
 app.post("/api/posts", auth, role("creator"), asyncRoute(async (req,res) => {
-  const data=z.object({ caption:z.string().trim().min(1).max(3000), visibility:z.enum(["public","subscribers"]), priceCents:z.number().int().min(0).max(100000000).default(0), mediaUrl:z.string().url().max(2000).optional(),mediaAssetId:z.string().uuid().optional() }).parse(req.body);
+  const data=z.object({ caption:z.string().trim().min(1).max(3000), visibility:z.enum(["public","subscribers"]), priceCents:z.number().int().min(0).max(100000000).refine(v=>v===0||v>=100,"O preço avulso mínimo é R$ 1,00."), mediaUrl:z.string().url().max(2000).optional(),mediaAssetId:z.string().uuid().optional() }).parse(req.body);
   if(data.mediaAssetId){const asset=await pool.query("SELECT id FROM media_assets WHERE id=$1 AND owner_id=$2",[data.mediaAssetId,req.user.id]);if(!asset.rowCount)return res.status(403).json({error:"Arquivo não pertence a este criador."});}
   const { rows }=await pool.query("INSERT INTO posts(creator_id,caption,visibility,price_cents,media_url,media_asset_id) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,caption,visibility,price_cents,created_at,media_asset_id",[req.user.id,data.caption,data.visibility,data.priceCents,data.mediaUrl||null,data.mediaAssetId||null]);
   res.status(201).json({post:rows[0]});
@@ -308,7 +308,7 @@ app.get("/api/lives",auth,asyncRoute(async(req,res)=>{
  res.json({lives:rows});
 }));
 app.post("/api/lives",auth,role("creator"),asyncRoute(async(req,res)=>{
- const d=z.object({title:z.string().trim().min(3).max(160),description:z.string().max(1000).optional(),visibility:z.enum(["public","subscribers"]).default("subscribers"),ticketPriceCents:z.number().int().min(0).max(100000000).default(0)}).parse(req.body);
+ const d=z.object({title:z.string().trim().min(3).max(160),description:z.string().max(1000).optional(),visibility:z.enum(["public","subscribers"]).default("subscribers"),ticketPriceCents:z.number().int().min(0).max(100000000).refine(v=>v===0||v>=100,"O ingresso mínimo é R$ 1,00.")}).parse(req.body);
  const {rows}=await pool.query("INSERT INTO live_sessions(creator_id,title,description,visibility,ticket_price_cents) VALUES($1,$2,$3,$4,$5) RETURNING id,creator_id,title,description,visibility,ticket_price_cents,status,started_at",[req.user.id,d.title,d.description||"",d.visibility,d.ticketPriceCents]);
  await pool.query("INSERT INTO live_participants(live_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING",[rows[0].id,req.user.id]);
  res.status(201).json({live:rows[0]});
@@ -358,7 +358,7 @@ app.patch("/api/lives/:id/end",auth,role("creator"),asyncRoute(async(req,res)=>{
 
 // Mercado Pago — cobrança em duas etapas, sem split.
 const mpBase="https://api.mercadopago.com";
-const mpFrontend=()=>process.env.FRONTEND_URL||"https://myfans-c6a5.netlify.app";
+const mpFrontend=()=>process.env.FRONTEND_URL||"https://myfans.netlify.app";
 const mpCommissionPercent=()=>{const n=Number(process.env.PLATFORM_COMMISSION_PERCENT||10);return Number.isFinite(n)&&n>=0&&n<=50?n:10};
 const mpEncrypt=value=>{const key=crypto.createHash("sha256").update(process.env.MP_TOKEN_ENCRYPTION_KEY||"").digest();const iv=crypto.randomBytes(12),c=crypto.createCipheriv("aes-256-gcm",key,iv),data=Buffer.concat([c.update(value,"utf8"),c.final()]);return [iv.toString("base64"),c.getAuthTag().toString("base64"),data.toString("base64")].join(".")};
 const mpDecrypt=value=>{const [iv,tag,data]=value.split("."),key=crypto.createHash("sha256").update(process.env.MP_TOKEN_ENCRYPTION_KEY||"").digest(),d=crypto.createDecipheriv("aes-256-gcm",key,Buffer.from(iv,"base64"));d.setAuthTag(Buffer.from(tag,"base64"));return Buffer.concat([d.update(Buffer.from(data,"base64")),d.final()]).toString("utf8")};
