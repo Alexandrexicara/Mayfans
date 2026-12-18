@@ -31,8 +31,29 @@ const auth = asyncRoute(async (req,res,next) => {
     if (!rows[0]) return res.status(401).json({ error: "Sessão inválida." });
     req.user = rows[0];
     if (rows[0].status !== "active") return res.status(403).json({error:"Esta conta está suspensa. Contate a administração."});
-    if (rows[0].role !== "admin" && rows[0].verification_status !== "approved" && !rows[0].admin_access_granted && !["/api/me","/api/profile","/api/profile/password","/api/profile/avatar/sign","/api/profile/avatar/complete","/api/profile/cover/sign","/api/profile/cover/complete","/api/identity/status","/api/identity/submit"].includes(req.path)) return res.status(403).json({error:"Identidade pendente. Conclua a verificação ou aguarde liberação manual do administrador.",verificationStatus:rows[0].verification_status});
-    if (rows[0].role !== "admin" && rows[0].verification_status !== "approved" && rows[0].admin_access_granted && (/^\/api\/payments\//.test(req.path) || /^\/api\/creator\/mercadopago\//.test(req.path) || /^\/api\/payouts(?:\/|$)/.test(req.path))) return res.status(403).json({error:"Acesso de teste liberado. Pagamentos, conexão financeira e saques ficam bloqueados até a aprovação da identidade."});
+    // Contas com documento enviado podem usar imediatamente as áreas comuns da plataforma.
+    // Operações que publicam/distribuem conteúdo, expõem conteúdo privado ou movimentam dinheiro
+    // continuam exigindo identidade aprovada.
+    const identityRestricted = [
+      /^\/api\/posts(?:\/|$)/,
+      /^\/api\/media(?:\/|$)/,
+      /^\/api\/messages(?:\/|$)/,
+      /^\/api\/calls(?:\/|$)/,
+      /^\/api\/lives(?:\/|$)/,
+      /^\/api\/creator\/subscribers(?:\/|$)/,
+      /^\/api\/creator\/mercadopago(?:\/|$)/,
+      /^\/api\/payments(?:\/|$)/,
+      /^\/api\/payouts(?:\/|$)/,
+      /^\/api\/content-purchases(?:\/|$)/,
+      /^\/api\/subscriptions(?:\/|$)/
+    ].some(pattern => pattern.test(req.path));
+    if (rows[0].role !== "admin" && rows[0].verification_status !== "approved" && identityRestricted) {
+      return res.status(403).json({
+        error: "Sua conta já pode usar as áreas comuns do MyFans. Para publicar conteúdo, acessar recursos privados ou movimentar pagamentos, conclua a verificação de identidade e idade.",
+        verificationStatus: rows[0].verification_status,
+        identityRequired: true
+      });
+    }
     next();
   } catch { return res.status(401).json({ error: "Sessão inválida ou expirada." }); }
 });
