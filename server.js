@@ -27,7 +27,7 @@ const auth = asyncRoute(async (req,res,next) => {
   if (!token) return res.status(401).json({ error: "Faça login para continuar." });
   try {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
-    const { rows } = await pool.query("SELECT id,email,display_name,role,created_at,verification_status FROM users WHERE id=$1", [payload.sub]);
+    const { rows } = await pool.query("SELECT id,email,display_name,role,status,created_at,verification_status FROM users WHERE id=$1", [payload.sub]);
     if (!rows[0]) return res.status(401).json({ error: "Sessão inválida." });
     req.user = rows[0];
     if (rows[0].status !== "active") return res.status(403).json({error:"Esta conta está suspensa. Contate a administração."});
