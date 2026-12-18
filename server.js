@@ -118,13 +118,13 @@ app.post("/api/profile/cover/complete",auth,allowRoles("creator","admin"),asyncR
  res.json({coverUrl:rows[0].cover_url,creatorId:d.creatorId||null});
 }));
 app.get("/api/creators", asyncRoute(async (_req,res) => {
-  const { rows } = await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,COALESCE(NULLIF(p.avatar_url,''),u.avatar_url) AS avatar_url,p.cover_url,p.monthly_price_cents,p.call_price_cents,p.is_verified,
+  const { rows } = await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,COALESCE(NULLIF(p.avatar_url,''),u.avatar_url) AS avatar_url,COALESCE(NULLIF(p.cover_url,''),u.cover_url) AS cover_url,p.monthly_price_cents,p.call_price_cents,p.is_verified,
     (SELECT COUNT(*) FROM subscriptions s WHERE s.creator_id=u.id AND s.status='active')::int AS subscribers
     FROM users u JOIN creator_profiles p ON p.user_id=u.id WHERE u.status='active' ORDER BY p.is_verified DESC,u.created_at DESC LIMIT 60`);
   res.json({ creators:rows });
 }));
 app.get("/api/creators/:slug", asyncRoute(async (req,res) => {
-  const { rows } = await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,COALESCE(NULLIF(p.avatar_url,''),u.avatar_url) AS avatar_url,p.cover_url,p.monthly_price_cents,p.is_verified
+  const { rows } = await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,COALESCE(NULLIF(p.avatar_url,''),u.avatar_url) AS avatar_url,COALESCE(NULLIF(p.cover_url,''),u.cover_url) AS cover_url,p.monthly_price_cents,p.is_verified
     FROM users u JOIN creator_profiles p ON p.user_id=u.id WHERE p.slug=$1 AND u.status='active'`, [req.params.slug]);
   if (!rows[0]) return res.status(404).json({ error:"Criador não encontrado." });
   res.json({ creator:rows[0] });
