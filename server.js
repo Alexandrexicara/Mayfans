@@ -409,6 +409,8 @@ app.post("/api/payments/mercadopago/webhook",asyncRoute(async(req,res)=>{
  await pool.query("UPDATE payment_webhook_events SET processed_at=NOW() WHERE id=$1",[ev.rows[0].id]);res.json({received:true,stage,status});
 }));
 
+require("./identity-routes")({app,pool,auth,role,asyncRoute,z,crypto,cloudinary,cloudinaryReady});
+
 app.use((err,_req,res,_next)=>{
   if (err instanceof z.ZodError) return res.status(400).json({error:"Dados inválidos.",details:err.issues.map(i=>({field:i.path.join("."),message:i.message}))});
   console.error(err);
