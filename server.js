@@ -140,6 +140,7 @@ app.post("/api/profile/cover/complete",auth,allowRoles("creator","admin"),asyncR
 }));
 app.get("/api/creators", asyncRoute(async (_req,res) => {
   const { rows } = await pool.query(`SELECT u.id,u.display_name,p.slug,p.bio,COALESCE(NULLIF(p.avatar_url,''),u.avatar_url) AS avatar_url,COALESCE(NULLIF(p.cover_url,''),u.cover_url) AS cover_url,p.monthly_price_cents,p.call_price_cents,p.is_verified,
+    EXISTS(SELECT 1 FROM creator_mp_accounts mpa WHERE mpa.creator_id=u.id) AS mp_connected,
     (SELECT COUNT(*) FROM subscriptions s WHERE s.creator_id=u.id AND s.status='active')::int AS subscribers
     FROM users u JOIN creator_profiles p ON p.user_id=u.id WHERE u.status='active' ORDER BY p.is_verified DESC,u.created_at DESC LIMIT 60`);
   res.json({ creators:rows });
@@ -179,6 +180,7 @@ app.get("/api/posts", asyncRoute(async (req,res) => {
   const userId = req.headers.authorization ? (()=>{try{return jwt.verify(req.headers.authorization.replace(/^Bearer\s+/i,""),process.env.JWT_SECRET).sub}catch{return null}})() : null;
   const { rows } = await pool.query(`SELECT p.id,p.caption,p.visibility,p.price_cents,p.created_at,u.id AS creator_id,u.display_name,cp.slug,
     cover.public_id AS cover_public_id,cover.resource_type AS cover_resource_type,
+    EXISTS(SELECT 1 FROM creator_mp_accounts mpa WHERE mpa.creator_id=p.creator_id) AS creator_mp_connected,
     CASE WHEN (p.price_cents=0 AND (p.visibility='public' OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=p.creator_id AND s.subscriber_id=$1 AND s.status='active'))) OR p.creator_id=$1 OR EXISTS(SELECT 1 FROM content_purchases cpur WHERE cpur.post_id=p.id AND cpur.buyer_id=$1 AND cpur.status='paid') THEN p.media_url ELSE NULL END AS media_url,
     CASE WHEN (p.price_cents=0 AND (p.visibility='public' OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=p.creator_id AND s.subscriber_id=$1 AND s.status='active'))) OR p.creator_id=$1 OR EXISTS(SELECT 1 FROM content_purchases cpur WHERE cpur.post_id=p.id AND cpur.buyer_id=$1 AND cpur.status='paid') THEN p.media_asset_id ELSE NULL END AS media_asset_id,
     CASE WHEN (p.price_cents=0 AND (p.visibility='public' OR EXISTS(SELECT 1 FROM subscriptions s WHERE s.creator_id=p.creator_id AND s.subscriber_id=$1 AND s.status='active'))) OR p.creator_id=$1 OR EXISTS(SELECT 1 FROM content_purchases cpur WHERE cpur.post_id=p.id AND cpur.buyer_id=$1 AND cpur.status='paid') THEN original.resource_type ELSE NULL END AS media_resource_type,
@@ -187,7 +189,7 @@ app.get("/api/posts", asyncRoute(async (req,res) => {
     LEFT JOIN media_assets cover ON cover.id=p.cover_asset_id AND cover.is_public_preview=TRUE
     LEFT JOIN media_assets original ON original.id=p.media_asset_id
     WHERE p.status='published' ORDER BY p.created_at DESC`,[userId]);
-  res.json({posts:rows.map(p=>({...p,cover_url:p.cover_public_id&&cloudinaryReady()?cloudinary.url(p.cover_public_id,{secure:true,type:"upload",resource_type:p.cover_resource_type||"image"}):null}))});
+  res.json({posts:rows.map(p=>{const owns=p.creator_id===userId,canView=Boolean(p.can_view)&&(owns||Boolean(p.creator_mp_connected));return {...p,media_url:canView?p.media_url:null,media_asset_id:canView?p.media_asset_id:null,media_resource_type:canView?p.media_resource_type:null,can_view:canView,creator_mp_connected:Boolean(p.creator_mp_connected),cover_url:p.cover_public_id&&cloudinaryReady()?cloudinary.url(p.cover_public_id,{secure:true,type:"upload",resource_type:p.cover_resource_type||"image"}):null}})});
 }));
 app.post("/api/posts", auth, role("creator"), asyncRoute(async (req,res) => {
   const data=z.object({ caption:z.string().trim().min(1).max(3000), visibility:z.enum(["public","subscribers"]), priceCents:z.number().int().min(0).max(100000000).refine(v=>v===0||v>=100,"O preço avulso mínimo é R$ 1,00."), mediaUrl:z.string().url().max(2000).optional(),mediaAssetId:z.string().uuid().optional(),coverAssetId:z.string().uuid().optional() }).parse(req.body);
@@ -202,6 +204,8 @@ app.post("/api/subscriptions/request", auth, role("fan"), asyncRoute(async (req,
   if (data.creatorId===req.user.id) return res.status(400).json({error:"Não é possível assinar o próprio perfil."});
   const {rows}=await pool.query("SELECT monthly_price_cents FROM creator_profiles WHERE user_id=$1",[data.creatorId]);
   if (!rows[0]) return res.status(404).json({error:"Criador não encontrado."});
+  const connected=await pool.query("SELECT 1 FROM creator_mp_accounts WHERE creator_id=$1",[data.creatorId]);
+  if(!connected.rowCount)return res.status(409).json({error:"Este criador ainda não conectou o Mercado Pago. O perfil permanece visível, mas assinaturas e acesso a conteúdo estão indisponíveis."});
   const result=await pool.query(`INSERT INTO subscriptions(creator_id,subscriber_id,status,price_cents) VALUES($1,$2,'pending_payment',$3)
     ON CONFLICT(creator_id,subscriber_id) DO UPDATE SET status='pending_payment',price_cents=EXCLUDED.price_cents,updated_at=NOW()
     RETURNING id,status,price_cents`,[data.creatorId,req.user.id,rows[0].monthly_price_cents]);
@@ -366,11 +370,12 @@ app.get("/api/media/:id/delivery",auth,asyncRoute(async(req,res)=>{
  const {rows}=await pool.query("SELECT ma.id,ma.owner_id,ma.public_id,ma.resource_type,ma.is_public_preview,p.creator_id,p.visibility FROM media_assets ma LEFT JOIN posts p ON p.media_asset_id=ma.id AND p.status='published' WHERE ma.id=$1",[req.params.id]);
  const asset=rows[0];if(!asset)return res.status(404).json({error:"Mídia não encontrada."});
  if(asset.is_public_preview)return res.status(400).json({error:"Esta é uma capa pública; não é o arquivo original."});
- if(!process.env.CLOUDINARY_AUTH_TOKEN_KEY)return res.status(503).json({error:"Configure CLOUDINARY_AUTH_TOKEN_KEY para liberar mídia privada com validade curta."});
- let allowed=asset.owner_id===req.user.id;
- if(!allowed&&asset.creator_id){const post=await pool.query("SELECT id,price_cents,visibility FROM posts WHERE media_asset_id=$1 AND creator_id=$2 AND status='published'",[asset.id,asset.creator_id]);if(post.rows[0]){const p=post.rows[0];allowed=(Number(p.price_cents||0)===0&&(p.visibility==="public"||(p.visibility==="subscribers"&&await isMember(asset.creator_id,req.user.id))))||Boolean((await pool.query("SELECT 1 FROM content_purchases WHERE post_id=$1 AND buyer_id=$2 AND status='paid'",[p.id,req.user.id])).rowCount)}}
- if(!allowed)return res.status(403).json({error:"Você não tem acesso a esta mídia."});
- const url=cloudinary.url(asset.public_id,{secure:true,sign_url:true,type:"authenticated",resource_type:asset.resource_type,auth_token:{key:process.env.CLOUDINARY_AUTH_TOKEN_KEY,duration:300}});
+	 if(!process.env.CLOUDINARY_AUTH_TOKEN_KEY)return res.status(503).json({error:"Configure CLOUDINARY_AUTH_TOKEN_KEY para liberar mídia privada com validade curta."});
+	 let allowed=asset.owner_id===req.user.id;
+	 if(!allowed&&asset.creator_id){const connected=await pool.query("SELECT 1 FROM creator_mp_accounts WHERE creator_id=$1",[asset.creator_id]);if(!connected.rowCount)return res.status(403).json({error:"O criador ainda não conectou o Mercado Pago; a publicação está visível, mas o conteúdo ainda não está liberado."});}
+	 if(!allowed&&asset.creator_id){const post=await pool.query("SELECT id,price_cents,visibility FROM posts WHERE media_asset_id=$1 AND creator_id=$2 AND status='published'",[asset.id,asset.creator_id]);if(post.rows[0]){const p=post.rows[0];allowed=(Number(p.price_cents||0)===0&&(p.visibility==="public"||(p.visibility==="subscribers"&&await isMember(asset.creator_id,req.user.id))))||Boolean((await pool.query("SELECT 1 FROM content_purchases WHERE post_id=$1 AND buyer_id=$2 AND status='paid'",[p.id,req.user.id])).rowCount)}}
+	 if(!allowed)return res.status(403).json({error:"Você não tem acesso a esta mídia."});
+	 const url=cloudinary.url(asset.public_id,{secure:true,sign_url:true,type:"authenticated",resource_type:asset.resource_type,auth_token:{key:process.env.CLOUDINARY_AUTH_TOKEN_KEY,duration:300}});
  res.json({url,expiresIn:300});
 }));
 app.post("/api/calls",auth,asyncRoute(async(req,res)=>{
@@ -435,10 +440,11 @@ app.post("/api/lives",auth,role("creator"),asyncRoute(async(req,res)=>{
  res.status(201).json({live:rows[0]});
 }));
 app.post("/api/lives/:id/join",auth,asyncRoute(async(req,res)=>{
- const {rows}=await pool.query("SELECT * FROM live_sessions WHERE id=$1 AND status='live'",[req.params.id]);
- const live=rows[0]; if(!live)return res.status(404).json({error:"Transmissão não encontrada ou encerrada."});
- if(live.creator_id!==req.user.id && live.visibility!=="public" && !(await isMember(live.creator_id,req.user.id)))return res.status(403).json({error:"Assinatura ativa necessária para assistir."});
-  if(live.creator_id!==req.user.id && Number(live.ticket_price_cents||0)>0){const paid=await pool.query("SELECT 1 FROM content_purchases WHERE live_id=$1 AND buyer_id=$2 AND status='paid'",[live.id,req.user.id]);if(!paid.rowCount)return res.status(402).json({error:"Esta live exige ingresso. Compre o acesso antes de assistir.",ticketPriceCents:live.ticket_price_cents});}
+	 const {rows}=await pool.query("SELECT * FROM live_sessions WHERE id=$1 AND status='live'",[req.params.id]);
+	 const live=rows[0]; if(!live)return res.status(404).json({error:"Transmissão não encontrada ou encerrada."});
+	 if(live.creator_id!==req.user.id){const connected=await pool.query("SELECT 1 FROM creator_mp_accounts WHERE creator_id=$1",[live.creator_id]);if(!connected.rowCount)return res.status(403).json({error:"O criador ainda não conectou o Mercado Pago; a live está visível, mas o acesso ainda não está liberado."});}
+	 if(live.creator_id!==req.user.id && live.visibility!=="public" && !(await isMember(live.creator_id,req.user.id)))return res.status(403).json({error:"Assinatura ativa necessária para assistir."});
+	  if(live.creator_id!==req.user.id && Number(live.ticket_price_cents||0)>0){const paid=await pool.query("SELECT 1 FROM content_purchases WHERE live_id=$1 AND buyer_id=$2 AND status='paid'",[live.id,req.user.id]);if(!paid.rowCount)return res.status(402).json({error:"Esta live exige ingresso. Compre o acesso antes de assistir.",ticketPriceCents:live.ticket_price_cents});}
  const count=await pool.query("SELECT COUNT(*)::int AS n FROM live_participants WHERE live_id=$1",[live.id]); if(live.creator_id!==req.user.id && count.rows[0].n>=6)return res.status(409).json({error:"Esta transmissão atingiu o limite de 5 espectadores simultâneos."});
  await pool.query("INSERT INTO live_participants(live_id,user_id) VALUES($1,$2) ON CONFLICT(live_id,user_id) DO UPDATE SET last_seen_at=NOW()",[live.id,req.user.id]);
  res.json({live:{id:live.id,creatorId:live.creator_id,title:live.title,visibility:live.visibility}});
@@ -498,6 +504,7 @@ const mpCreatePreference=async({token,transactionId,title,amountCents,email,subs
   const item=q.rows[0];if(!item)return res.status(404).json({error:"Conteúdo não encontrado."});
   if(item.creator_id===req.user.id)return res.status(400).json({error:"Você não pode comprar seu próprio conteúdo."});
   if(Number(item.amount_cents)<=0)return res.status(400).json({error:"Este conteúdo não tem cobrança avulsa."});
+  const creatorAccount=await pool.query("SELECT 1 FROM creator_mp_accounts WHERE creator_id=$1",[item.creator_id]);if(!creatorAccount.rowCount)return res.status(409).json({error:"Este criador ainda não conectou o Mercado Pago. A publicação está visível, mas a compra e a entrega estão indisponíveis."});
   if(item.visibility==="subscribers"&&!(await isMember(item.creator_id,req.user.id)))return res.status(403).json({error:"Assinatura ativa necessária."});
   const field=d.kind==="post"?"post_id":d.kind==="live"?"live_id":"call_id";
   let purchase=(await pool.query("SELECT * FROM content_purchases WHERE "+field+"=$1 AND buyer_id=$2",[item.id,req.user.id])).rows[0];

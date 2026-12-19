@@ -159,9 +159,9 @@ module.exports = function registerIdentityRoutes({ app, pool, auth, role, asyncR
     const duplicate = await pool.query("SELECT id FROM users WHERE cpf_hash=$1 AND id<>$2 LIMIT 1", [cpfHash, req.user.id]);
     if (duplicate.rowCount) return res.status(409).json({ error: "CPF já vinculado a outra conta." });
 
-    // NVIDIA vision is an optional pre-check, never the only path to submit identity.
-    // If the provider/license is unavailable, keep the registration moving to a secure
-    // human-review queue. This does NOT approve the account or bypass age/CPF checks.
+    // A aprovação automática depende de um resultado NVIDIA completo e aprovado em todas
+    // as verificações locais. Se o provedor/licença estiver indisponível, falhar de forma
+    // fechada e encaminhar para revisão manual; nunca aprovar apenas por receber arquivos.
     let result = null;
     let manualReviewReason = null;
     try {
@@ -192,14 +192,16 @@ module.exports = function registerIdentityRoutes({ app, pool, auth, role, asyncR
     const stored = await new Promise((resolve, reject) => {
       cloudinary.uploader.upload_stream({ folder: `myfans/identity/${req.user.id}`, resource_type: "image", type: "authenticated", overwrite: true }, (error, value) => error ? reject(error) : resolve(value)).end(req.file.buffer);
     });
+    const finalStatus = result ? "approved" : "pending_review";
+    const reviewMode = result ? "ai_auto_approved" : "admin_only";
     const aiResult = JSON.stringify(result
-      ? { full_name: result.full_name || null, document_type_matches: result.document_type_matches, visible_tampering: result.visible_tampering, notes: String(result.notes || "").slice(0, 500), review_mode: "ai_precheck_plus_admin" }
+      ? { full_name: result.full_name || null, document_type_matches: result.document_type_matches, visible_tampering: result.visible_tampering, notes: String(result.notes || "").slice(0, 500), review_mode: reviewMode }
       : { review_mode: "admin_only", manual_review_required: true, reason: manualReviewReason });
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("INSERT INTO identity_reviews(user_id,cpf_hash,document_type,document_public_id,ai_result,ai_confidence,status) VALUES($1,$2,$3,$4,$5,$6,'pending_review') ON CONFLICT(user_id) DO UPDATE SET cpf_hash=EXCLUDED.cpf_hash,document_type=EXCLUDED.document_type,document_public_id=EXCLUDED.document_public_id,ai_result=EXCLUDED.ai_result,ai_confidence=EXCLUDED.ai_confidence,status='pending_review',updated_at=NOW()", [req.user.id, cpfHash, input.documentType, stored.public_id, aiResult, result ? result.confidence : 0]);
-      await client.query("UPDATE users SET cpf_hash=$1,verification_status='pending_review',identity_feedback=NULL WHERE id=$2", [cpfHash, req.user.id]);
+      await client.query("INSERT INTO identity_reviews(user_id,cpf_hash,document_type,document_public_id,ai_result,ai_confidence,status) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(user_id) DO UPDATE SET cpf_hash=EXCLUDED.cpf_hash,document_type=EXCLUDED.document_type,document_public_id=EXCLUDED.document_public_id,ai_result=EXCLUDED.ai_result,ai_confidence=EXCLUDED.ai_confidence,status=EXCLUDED.status,updated_at=NOW()", [req.user.id, cpfHash, input.documentType, stored.public_id, aiResult, result ? result.confidence : 0, finalStatus]);
+      await client.query("UPDATE users SET cpf_hash=$1,verification_status=$2,identity_feedback=NULL WHERE id=$3", [cpfHash, finalStatus, req.user.id]);
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
@@ -210,10 +212,10 @@ module.exports = function registerIdentityRoutes({ app, pool, auth, role, asyncR
     }
     const previousId = previous.rows[0]?.document_public_id;
     if (previousId && previousId !== stored.public_id) await cloudinary.uploader.destroy(previousId, { resource_type: "image", type: "authenticated" }).catch(() => {});
-    res.status(202).json({ status: "pending_review", message: result
-      ? "Documento recebido. A pré-análise automática foi concluída e sua conta aguarda revisão final por um administrador."
-      : "Cadastro recebido. A análise automática está indisponível no momento; seu documento foi enviado com segurança para revisão manual. Sua conta só será liberada após aprovação do administrador.",
-      reviewMode: result ? "ai_precheck_plus_admin" : "admin_only" });
+    res.status(finalStatus === "approved" ? 200 : 202).json({ status: finalStatus, message: result
+      ? "Documento aprovado automaticamente nas verificações disponíveis. Sua conta está liberada para publicar; compras e entrega de conteúdo pago dependem da conexão Mercado Pago do criador."
+      : "A análise automática está indisponível. Seu documento foi armazenado com segurança e seguirá para revisão manual; a conta permanece bloqueada para publicar até uma decisão.",
+      reviewMode });
   }));
 
   app.get("/api/admin/identity-reviews", auth, role("admin"), asyncRoute(async (_req, res) => {
