@@ -398,11 +398,18 @@ app.get("/api/calls",auth,asyncRoute(async(req,res)=>{
  const {rows}=await pool.query("SELECT c.id,c.creator_id,c.fan_id,c.status,c.created_at,u.display_name AS other_name FROM call_sessions c JOIN users u ON u.id=CASE WHEN c.creator_id=$1 THEN c.fan_id ELSE c.creator_id END WHERE c."+field+"=$1 AND c.status IN ('requested','accepted','live') ORDER BY c.created_at DESC LIMIT 50",[req.user.id]);
  res.json({calls:rows});
 }));
-app.get("/api/calls/ice-config",auth,(req,res)=>{
+app.get("/api/calls/ice-config",auth,asyncRoute(async(req,res)=>{
  const servers=[{urls:"stun:stun.l.google.com:19302"},{urls:"stun:stun1.l.google.com:19302"}];
- if(process.env.TURN_URLS && process.env.TURN_USERNAME && process.env.TURN_CREDENTIAL) servers.push({urls:process.env.TURN_URLS.split(",").map(x=>x.trim()).filter(Boolean),username:process.env.TURN_USERNAME,credential:process.env.TURN_CREDENTIAL});
+ if(process.env.TURN_KEY_ID&&process.env.TURN_KEY_API_TOKEN){
+  const response=await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(process.env.TURN_KEY_ID)}/credentials/generate-ice-servers`,{method:"POST",headers:{Authorization:`Bearer ${process.env.TURN_KEY_API_TOKEN}`,"Content-Type":"application/json"},body:JSON.stringify({ttl:86400}),signal:AbortSignal.timeout(10000)});
+  if(!response.ok){console.error("Cloudflare TURN credential request failed",response.status);return res.status(502).json({error:"Não foi possível obter as credenciais temporárias de vídeo. Tente novamente mais tarde."})}
+  const data=await response.json();
+  if(!Array.isArray(data.iceServers)||!data.iceServers.some(s=>Array.isArray(s.urls)&&s.urls.some(url=>String(url).startsWith("turn:" )||String(url).startsWith("turns:")))){console.error("Cloudflare TURN response did not contain TURN servers");return res.status(502).json({error:"O provedor de vídeo não retornou servidores TURN válidos."})}
+  return res.json({iceServers:data.iceServers,turnConfigured:true,credentialTtlSeconds:86400});
+ }
+ if(process.env.TURN_URLS&&process.env.TURN_USERNAME&&process.env.TURN_CREDENTIAL)servers.push({urls:process.env.TURN_URLS.split(",").map(x=>x.trim()).filter(Boolean),username:process.env.TURN_USERNAME,credential:process.env.TURN_CREDENTIAL});
  res.json({iceServers:servers,turnConfigured:servers.length>2});
-});
+}));
 app.get("/api/calls/:id",auth,asyncRoute(async(req,res)=>{
   const {rows}=await pool.query("SELECT * FROM call_sessions WHERE id=$1 AND (creator_id=$2 OR fan_id=$2)",[req.params.id,req.user.id]);
   if(!rows[0]) return res.status(404).json({error:"Chamada não encontrada."});
