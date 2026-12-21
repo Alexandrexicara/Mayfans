@@ -180,12 +180,28 @@ CREATE TABLE IF NOT EXISTS creator_mp_accounts (
  connected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE TABLE IF NOT EXISTS mercadopago_oauth_attempts (
+ id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+ creator_id UUID REFERENCES users(id) ON DELETE SET NULL,
+ status VARCHAR(16) NOT NULL DEFAULT 'started' CHECK(status IN ('started','succeeded','failed')),
+ stage VARCHAR(64) NOT NULL DEFAULT 'request',
+ failure_code VARCHAR(120),
+ failure_message TEXT,
+ provider_error_code VARCHAR(120),
+ provider_http_status INTEGER,
+ started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+ finished_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS mercadopago_oauth_attempts_started_idx ON mercadopago_oauth_attempts(started_at DESC);
+CREATE INDEX IF NOT EXISTS mercadopago_oauth_attempts_creator_idx ON mercadopago_oauth_attempts(creator_id,started_at DESC);
 CREATE TABLE IF NOT EXISTS mercadopago_oauth_states (
  state_hash VARCHAR(64) PRIMARY KEY,
  creator_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ attempt_id UUID REFERENCES mercadopago_oauth_attempts(id) ON DELETE SET NULL,
  expires_at TIMESTAMPTZ NOT NULL,
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE mercadopago_oauth_states ADD COLUMN IF NOT EXISTS attempt_id UUID REFERENCES mercadopago_oauth_attempts(id) ON DELETE SET NULL;
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS commission_cents INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS platform_payment_status VARCHAR(20) NOT NULL DEFAULT 'pending';
 ALTER TABLE subscriptions ADD COLUMN IF NOT EXISTS creator_payment_status VARCHAR(20) NOT NULL DEFAULT 'pending';

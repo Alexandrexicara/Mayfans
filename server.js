@@ -251,6 +251,13 @@ app.patch("/api/admin/users/:id/access",auth,role("admin"),asyncRoute(async(req,
 app.get("/api/admin/posts",auth,role("admin"),asyncRoute(async(_req,res)=>{const q=await pool.query("SELECT p.id,p.caption,p.visibility,p.status,p.created_at,u.display_name FROM posts p JOIN users u ON u.id=p.creator_id ORDER BY p.created_at DESC LIMIT 500");res.json({posts:q.rows})}));
 app.patch("/api/admin/posts/:id",auth,role("admin"),asyncRoute(async(req,res)=>{const d=z.object({status:z.enum(["removed","published"])}).strict().parse(req.body);const q=await pool.query("UPDATE posts SET status=$1 WHERE id=$2 RETURNING id,status",[d.status,req.params.id]);if(!q.rowCount)return res.status(404).json({error:"Publicação não encontrada."});res.json({updated:true})}));
 app.get("/api/admin/payments",auth,role("admin"),asyncRoute(async(_req,res)=>{const q=await pool.query("SELECT t.id,t.user_id,t.creator_id,t.amount_cents,t.provider,t.payment_method,t.status,t.metadata,t.created_at,u.display_name AS payer_name,c.display_name AS creator_name FROM payment_transactions t LEFT JOIN users u ON u.id=t.user_id LEFT JOIN users c ON c.id=t.creator_id ORDER BY t.created_at DESC LIMIT 1000");res.json({payments:q.rows})}));
+
+app.get("/api/admin/mercadopago/oauth-attempts",auth,role("admin"),asyncRoute(async(_req,res)=>{
+ await pool.query(`UPDATE mercadopago_oauth_attempts SET status='failed',stage='authorization_timeout',failure_code='callback_not_received',failure_message='Nenhum retorno do Mercado Pago foi recebido em 10 minutos; o provedor não informou a causa.',finished_at=NOW() WHERE status='started' AND started_at<NOW()-INTERVAL '10 minutes'`);
+ const q=await pool.query(`SELECT a.id,a.creator_id AS user_id,u.display_name,u.email,a.status,a.stage,a.failure_code,a.failure_message,a.provider_error_code,a.provider_http_status,a.started_at,a.finished_at FROM mercadopago_oauth_attempts a LEFT JOIN users u ON u.id=a.creator_id ORDER BY a.started_at DESC LIMIT 200`);
+ res.json({attempts:q.rows});
+}));
+
 app.get("/api/admin/payouts",auth,role("admin"),asyncRoute(async(_req,res)=>{const q=await pool.query("SELECT p.id,p.creator_id,p.amount_cents,p.pix_key,p.status,p.created_at,u.display_name FROM payout_requests p JOIN users u ON u.id=p.creator_id ORDER BY p.created_at DESC LIMIT 500");res.json({payouts:q.rows})}));
 app.patch("/api/admin/payouts/:id",auth,role("admin"),asyncRoute(async(req,res)=>{const d=z.object({status:z.enum(["processing","paid","rejected"])}).strict().parse(req.body);const q=await pool.query("UPDATE payout_requests SET status=$1,updated_at=NOW() WHERE id=$2 RETURNING id,status",[d.status,req.params.id]);if(!q.rowCount)return res.status(404).json({error:"Solicitação de saque não encontrada."});res.json({updated:true,payout:q.rows[0]})}));
 
@@ -525,25 +532,71 @@ const mpCreatePreference=async({token,transactionId,title,amountCents,email,subs
  }));
  app.get("/api/content-purchases/:id",auth,asyncRoute(async(req,res)=>{const q=await pool.query("SELECT id,status,platform_payment_status,creator_payment_status,call_id FROM content_purchases WHERE id=$1 AND buyer_id=$2",[req.params.id,req.user.id]);if(!q.rows[0])return res.status(404).json({error:"Compra não encontrada."});res.json({purchase:q.rows[0]})}));
 
+const cleanMpOAuthDiagnostic=(value,max=400)=>{
+ if(value===undefined||value===null)return null;
+ const cleaned=String(value).replace(/[\u0000-\u001f\u007f]/g," ").replace(/\b(?:APP_USR|TEST|TG)-[A-Za-z0-9_-]+\b/gi,"[redigido]").replace(/\b[A-Fa-f0-9]{32,}\b/g,"[redigido]").replace(/\b[A-Za-z0-9_-]{40,}\b/g,"[redigido]").replace(/\s+/g," ").trim().slice(0,max);
+ return cleaned||null;
+};
+const failMpOAuthAttempt=async({attemptId=null,creatorId=null,stage,failureCode,failureMessage,providerErrorCode=null,providerHttpStatus=null})=>{
+ const message=cleanMpOAuthDiagnostic(failureMessage,500),providerCode=cleanMpOAuthDiagnostic(providerErrorCode,120);
+ if(attemptId){
+  await pool.query("UPDATE mercadopago_oauth_attempts SET status='failed',stage=$2,failure_code=$3,failure_message=$4,provider_error_code=$5,provider_http_status=$6,finished_at=NOW() WHERE id=$1",[attemptId,stage,failureCode,message,providerCode,providerHttpStatus]);
+  return attemptId;
+ }
+ const q=await pool.query("INSERT INTO mercadopago_oauth_attempts(creator_id,status,stage,failure_code,failure_message,provider_error_code,provider_http_status,finished_at) VALUES($1,'failed',$2,$3,$4,$5,$6,NOW()) RETURNING id",[creatorId,stage,failureCode,message,providerCode,providerHttpStatus]);
+ return q.rows[0]?.id||null;
+};
+const advanceMpOAuthAttempt=async(attemptId,stage)=>pool.query("UPDATE mercadopago_oauth_attempts SET stage=$2 WHERE id=$1 AND status='started'",[attemptId,stage]);
+
 app.get("/api/payments/config",asyncRoute(async(_req,res)=>res.json({provider:"Mercado Pago",twoStage:true,commissionPercent:await mpCommissionPercent(),platformConfigured:Boolean(process.env.MP_ACCESS_TOKEN),creatorOAuthConfigured:Boolean(process.env.MP_CLIENT_ID&&process.env.MP_CLIENT_SECRET&&process.env.MP_REDIRECT_URI)})));
 app.get("/api/creator/mercadopago/status",auth,role("creator"),asyncRoute(async(req,res)=>{const q=await pool.query("SELECT mp_user_id,nickname,connected_at FROM creator_mp_accounts WHERE creator_id=$1",[req.user.id]);res.json({connected:Boolean(q.rows[0]),account:q.rows[0]||null})}));
 app.get("/api/creator/mercadopago/connect",auth,role("creator"),asyncRoute(async(req,res)=>{
- if(!process.env.MP_CLIENT_ID||!process.env.MP_REDIRECT_URI||!process.env.MP_TOKEN_ENCRYPTION_KEY)return res.status(503).json({error:"Configure MP_CLIENT_ID, MP_REDIRECT_URI e MP_TOKEN_ENCRYPTION_KEY no Render."});
+ const attempt=(await pool.query("INSERT INTO mercadopago_oauth_attempts(creator_id,stage) VALUES($1,'configuration_check') RETURNING id",[req.user.id])).rows[0];
+ await pool.query(`UPDATE mercadopago_oauth_attempts a SET status='failed',stage='authorization_timeout',failure_code='callback_not_received',failure_message='Nenhum retorno do Mercado Pago foi recebido em 10 minutos; o provedor não informou a causa.',finished_at=NOW() FROM mercadopago_oauth_states s WHERE s.attempt_id=a.id AND s.expires_at<NOW() AND a.status='started'`);
+ await pool.query("DELETE FROM mercadopago_oauth_states WHERE expires_at<NOW()-INTERVAL '1 day'");
+ const missing=[!process.env.MP_CLIENT_ID&&"MP_CLIENT_ID",!process.env.MP_CLIENT_SECRET&&"MP_CLIENT_SECRET",!process.env.MP_REDIRECT_URI&&"MP_REDIRECT_URI",!process.env.MP_TOKEN_ENCRYPTION_KEY&&"MP_TOKEN_ENCRYPTION_KEY"].filter(Boolean);
+ if(missing.length){await failMpOAuthAttempt({attemptId:attempt.id,stage:'configuration',failureCode:'server_configuration_missing',failureMessage:'Variáveis de OAuth ausentes no servidor: '+missing.join(', ')});return res.status(503).json({error:"A conexão do Mercado Pago não está configurada no servidor. Avise a administração."});}
  const raw=crypto.randomBytes(32).toString("hex"),hash=crypto.createHash("sha256").update(raw).digest("hex"),verifier=crypto.randomBytes(48).toString("base64url"),challenge=crypto.createHash("sha256").update(verifier).digest("base64url");
- await pool.query("DELETE FROM mercadopago_oauth_states WHERE expires_at<NOW()");
- await pool.query("INSERT INTO mercadopago_oauth_states(state_hash,creator_id,code_verifier_enc,expires_at) VALUES($1,$2,$3,NOW()+INTERVAL '10 minutes')",[hash,req.user.id,mpEncrypt(verifier)]);
+ try{
+  await pool.query("INSERT INTO mercadopago_oauth_states(state_hash,creator_id,attempt_id,code_verifier_enc,expires_at) VALUES($1,$2,$3,$4,NOW()+INTERVAL '10 minutes')",[hash,req.user.id,attempt.id,mpEncrypt(verifier)]);
+  await advanceMpOAuthAttempt(attempt.id,'authorization_redirect');
+ }catch(e){await failMpOAuthAttempt({attemptId:attempt.id,stage:'state_creation',failureCode:'oauth_state_persistence_failed',failureMessage:'O backend não conseguiu preparar o estado seguro da tentativa.',providerErrorCode:e.code||null});throw e;}
  const url=new URL("https://auth.mercadopago.com/authorization");url.searchParams.set("client_id",process.env.MP_CLIENT_ID);url.searchParams.set("response_type","code");url.searchParams.set("platform_id","mp");url.searchParams.set("state",raw);url.searchParams.set("redirect_uri",process.env.MP_REDIRECT_URI);url.searchParams.set("code_challenge",challenge);url.searchParams.set("code_challenge_method","S256");res.json({url:url.toString()});
 }));
 app.get("/api/payments/mercadopago/oauth/callback",asyncRoute(async(req,res)=>{
- if(req.query.error)return res.redirect(mpFrontend()+"/?mp_connect=error");
- const code=String(req.query.code||""),state=String(req.query.state||"");
- if(!code||!state||!process.env.MP_CLIENT_SECRET||!process.env.MP_TOKEN_ENCRYPTION_KEY)return res.status(400).send("Autorização Mercado Pago inválida.");
- const hash=crypto.createHash("sha256").update(state).digest("hex"),q=await pool.query("DELETE FROM mercadopago_oauth_states WHERE state_hash=$1 AND expires_at>NOW() RETURNING creator_id,code_verifier_enc",[hash]);
- if(!q.rows[0])return res.status(400).send("Estado OAuth expirado ou inválido. Volte ao MyFans e tente novamente.");
- const body={grant_type:"authorization_code",client_id:process.env.MP_CLIENT_ID,client_secret:process.env.MP_CLIENT_SECRET,code,redirect_uri:process.env.MP_REDIRECT_URI,code_verifier:mpDecrypt(q.rows[0].code_verifier_enc)};
- const r=await fetch(mpBase+"/oauth/token",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}),t=await r.json().catch(()=>({}));
- if(!r.ok||!t.access_token)return res.status(502).send("O Mercado Pago não concluiu a conexão da conta.");
- await pool.query("INSERT INTO creator_mp_accounts(creator_id,mp_user_id,nickname,access_token_enc,refresh_token_enc,expires_at,connected_at,updated_at) VALUES($1,$2,$3,$4,$5,CASE WHEN $6::bigint>0 THEN NOW()+($6::text||' seconds')::interval ELSE NULL END,NOW(),NOW()) ON CONFLICT(creator_id) DO UPDATE SET mp_user_id=EXCLUDED.mp_user_id,nickname=EXCLUDED.nickname,access_token_enc=EXCLUDED.access_token_enc,refresh_token_enc=EXCLUDED.refresh_token_enc,expires_at=EXCLUDED.expires_at,connected_at=NOW(),updated_at=NOW()",[q.rows[0].creator_id,String(t.user_id),t.public_key||null,mpEncrypt(t.access_token),t.refresh_token?mpEncrypt(t.refresh_token):null,Number(t.expires_in||0)]);
+ const code=String(req.query.code||""),rawState=String(req.query.state||""),stateHash=rawState?crypto.createHash("sha256").update(rawState).digest("hex"):"";
+ const stateResult=stateHash?await pool.query("DELETE FROM mercadopago_oauth_states WHERE state_hash=$1 RETURNING creator_id,attempt_id,code_verifier_enc,expires_at",[stateHash]):{rows:[]};
+ const state=stateResult.rows[0]||null;
+ if(req.query.error){
+  const providerError=cleanMpOAuthDiagnostic(req.query.error,120),description=cleanMpOAuthDiagnostic(req.query.error_description,400);
+  await failMpOAuthAttempt({attemptId:state?.attempt_id||null,creatorId:state?.creator_id||null,stage:'authorization',failureCode:'provider_authorization_error',failureMessage:description||providerError||'O Mercado Pago recusou ou cancelou a autorização.',providerErrorCode:providerError});
+  return res.redirect(mpFrontend()+"/?mp_connect=error");
+ }
+ if(!code&&!rawState)return res.status(400).send("Autorização Mercado Pago inválida.");
+ if(!code||!rawState){
+  await failMpOAuthAttempt({attemptId:state?.attempt_id||null,creatorId:state?.creator_id||null,stage:'callback',failureCode:'callback_missing_code_or_state',failureMessage:'O callback não trouxe os campos necessários para validar a autorização.'});
+  return res.status(400).send("Autorização Mercado Pago inválida.");
+ }
+ if(!state){
+  await failMpOAuthAttempt({stage:'state_validation',failureCode:'oauth_state_not_found',failureMessage:'O state recebido não corresponde a uma tentativa válida ou já expirou.'});
+  return res.status(400).send("Estado OAuth expirado ou inválido. Volte ao MyFans e tente novamente.");
+ }
+ if(new Date(state.expires_at).getTime()<=Date.now()){
+  await failMpOAuthAttempt({attemptId:state.attempt_id||null,creatorId:state.creator_id,stage:'state_validation',failureCode:'oauth_state_expired',failureMessage:'O retorno ocorreu depois do prazo de 10 minutos da tentativa.'});
+  return res.status(400).send("Estado OAuth expirado ou inválido. Volte ao MyFans e tente novamente.");
+ }
+ const missing=[!process.env.MP_CLIENT_ID&&"MP_CLIENT_ID",!process.env.MP_CLIENT_SECRET&&"MP_CLIENT_SECRET",!process.env.MP_REDIRECT_URI&&"MP_REDIRECT_URI",!process.env.MP_TOKEN_ENCRYPTION_KEY&&"MP_TOKEN_ENCRYPTION_KEY"].filter(Boolean);
+ if(missing.length){await failMpOAuthAttempt({attemptId:state.attempt_id||null,creatorId:state.creator_id,stage:'configuration',failureCode:'server_configuration_missing',failureMessage:'Variáveis de OAuth ausentes no servidor: '+missing.join(', ')});return res.status(503).send("A conexão do Mercado Pago não está configurada no servidor.");}
+ const body={grant_type:"authorization_code",client_id:process.env.MP_CLIENT_ID,client_secret:process.env.MP_CLIENT_SECRET,code,redirect_uri:process.env.MP_REDIRECT_URI,code_verifier:mpDecrypt(state.code_verifier_enc)};
+ let r,t;
+ try{r=await fetch(mpBase+"/oauth/token",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});t=await r.json().catch(()=>({}));}
+ catch(e){await failMpOAuthAttempt({attemptId:state.attempt_id||null,creatorId:state.creator_id,stage:'token_exchange',failureCode:'provider_unreachable',failureMessage:'O MyFans não conseguiu completar a solicitação ao endpoint OAuth do Mercado Pago.',providerErrorCode:e.name||null});return res.status(502).send("O Mercado Pago não concluiu a conexão da conta.");}
+ if(!r.ok||!t.access_token){await failMpOAuthAttempt({attemptId:state.attempt_id||null,creatorId:state.creator_id,stage:'token_exchange',failureCode:'provider_rejected_token_exchange',failureMessage:cleanMpOAuthDiagnostic(t.error_description||t.message||t.error,400)||'O Mercado Pago recusou a troca do código OAuth.',providerErrorCode:t.error||t.error_code||null,providerHttpStatus:r.status});return res.status(502).send("O Mercado Pago não concluiu a conexão da conta.");}
+ try{
+  await pool.query("INSERT INTO creator_mp_accounts(creator_id,mp_user_id,nickname,access_token_enc,refresh_token_enc,expires_at,connected_at,updated_at) VALUES($1,$2,$3,$4,$5,CASE WHEN $6::bigint>0 THEN NOW()+($6::text||' seconds')::interval ELSE NULL END,NOW(),NOW()) ON CONFLICT(creator_id) DO UPDATE SET mp_user_id=EXCLUDED.mp_user_id,nickname=EXCLUDED.nickname,access_token_enc=EXCLUDED.access_token_enc,refresh_token_enc=EXCLUDED.refresh_token_enc,expires_at=EXCLUDED.expires_at,connected_at=NOW(),updated_at=NOW()",[state.creator_id,String(t.user_id),t.public_key||null,mpEncrypt(t.access_token),t.refresh_token?mpEncrypt(t.refresh_token):null,Number(t.expires_in||0)]);
+ }catch(e){await failMpOAuthAttempt({attemptId:state.attempt_id||null,creatorId:state.creator_id,stage:'credential_persistence',failureCode:'creator_account_persistence_failed',failureMessage:'A autorização foi recebida, mas o backend não conseguiu gravar a conexão do criador.',providerErrorCode:e.code||null});throw e;}
+ if(state.attempt_id)await pool.query("UPDATE mercadopago_oauth_attempts SET status='succeeded',stage='completed',failure_code=NULL,failure_message=NULL,provider_error_code=NULL,provider_http_status=NULL,finished_at=NOW() WHERE id=$1",[state.attempt_id]);
+ else await pool.query("INSERT INTO mercadopago_oauth_attempts(creator_id,status,stage,started_at,finished_at) VALUES($1,'succeeded','completed',NOW(),NOW())",[state.creator_id]);
  res.redirect(mpFrontend()+"/?mp_connect=success");
 }));
 app.post("/api/payments/subscriptions/checkout",auth,role("fan"),asyncRoute(async(req,res)=>{
