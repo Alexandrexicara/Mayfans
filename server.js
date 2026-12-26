@@ -1,4 +1,5 @@
 const express = require("express");
+const crypto = require("crypto");
 const cors = require("cors");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
@@ -24,7 +25,7 @@ app.use(helmet({
  }}
 }));
 app.use(cors({ origin: (process.env.CORS_ORIGIN || "*").split(",").map(s => s.trim()), credentials: false }));
-app.use(express.json({ limit: "1mb" }));
+app.use(express.json({ limit: "1mb", verify:(req,_res,buf)=>{if(req.originalUrl.startsWith("/api/payments/stripe/webhook"))req.rawBody=Buffer.from(buf)} }));
 app.use("/api/auth", rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false }));
 
 const asyncRoute = fn => (req,res,next) => Promise.resolve(fn(req,res,next)).catch(next);
@@ -551,9 +552,70 @@ const mpCreatePreference=async({token,transactionId,title,amountCents,email,subs
  return mpRequest("/checkout/preferences",token,{method:"POST",body:JSON.stringify(payload)});
 };
 
+ // Stripe — cobrança exclusiva da comissão da plataforma. O pagamento do criador
+ // continua sendo realizado pela conta Mercado Pago conectada pelo próprio criador.
+ const stripeRequest=async(path,params)=>{
+  if(!process.env.STRIPE_SECRET_KEY)throw new Error("Stripe não configurada no servidor: STRIPE_SECRET_KEY ausente.");
+  const body=new URLSearchParams();for(const [key,value] of Object.entries(params))if(value!==undefined&&value!==null&&value!=="")body.set(key,String(value));
+  const r=await fetch("https://api.stripe.com/v1/"+path,{method:"POST",headers:{Authorization:"Bearer "+process.env.STRIPE_SECRET_KEY,"Content-Type":"application/x-www-form-urlencoded"},body});
+  const data=await r.json().catch(()=>({}));if(!r.ok){const e=new Error(data.error?.message||"Falha ao criar checkout Stripe.");e.status=r.status;throw e}return data;
+ };
+ const stripeCreateCheckout=async({transactionId,title,amountCents,email,subscriptionId,stage,purchaseId})=>{
+  const base=mpFrontend().replace(/\\/$/,""),success=new URLSearchParams({stripe_payment:"success",stage});
+  if(subscriptionId)success.set("subscription_id",subscriptionId);
+  if(purchaseId)success.set("purchase_id",purchaseId);
+  const cancel=new URLSearchParams({stripe_payment:"cancelled",stage});
+  if(subscriptionId)cancel.set("subscription_id",subscriptionId);
+  if(purchaseId)cancel.set("purchase_id",purchaseId);
+  return stripeRequest("checkout/sessions",{
+   mode:"payment",success_url:base+"/?"+success.toString(),cancel_url:base+"/?"+cancel.toString(),
+   client_reference_id:transactionId,customer_email:email,
+   "line_items[0][price_data][currency]":"brl",
+   "line_items[0][price_data][product_data][name]":title,
+   "line_items[0][price_data][unit_amount]":amountCents,
+   "line_items[0][quantity]":1,
+   "metadata[transaction_id]":transactionId,"metadata[stage]":stage,
+   "metadata[subscription_id]":subscriptionId,"metadata[purchase_id]":purchaseId
+  });
+ };
+ const stripeWebhookSignatureValid=req=>{
+  const secret=process.env.STRIPE_WEBHOOK_SECRET,header=req.headers["stripe-signature"];
+  if(!secret||!header||!req.rawBody)return false;
+  const parts=header.split(",").map(x=>x.trim().split("=")),timestamp=parts.find(x=>x[0]==="t")?.[1],signatures=parts.filter(x=>x[0]==="v1").map(x=>x[1]);
+  if(!timestamp||!signatures.length||Math.abs(Date.now()/1000-Number(timestamp))>300)return false;
+  const expected=crypto.createHmac("sha256",secret).update(timestamp+".").update(req.rawBody).digest("hex");
+  return signatures.some(sig=>{try{return sig.length===expected.length&&crypto.timingSafeEqual(Buffer.from(sig,"hex"),Buffer.from(expected,"hex"))}catch{return false}});
+ };
+ app.post("/api/payments/stripe/webhook",asyncRoute(async(req,res)=>{
+  if(!stripeWebhookSignatureValid(req))return res.status(401).json({error:"Assinatura do webhook Stripe inválida."});
+  const event=req.body;if(!event?.id||!event?.type)return res.status(400).json({error:"Evento Stripe inválido."});
+  const supported=["checkout.session.completed","checkout.session.async_payment_succeeded","checkout.session.async_payment_failed","checkout.session.expired"];
+  if(!supported.includes(event.type)){await pool.query("INSERT INTO payment_webhook_events(provider,event_id,processed_at) VALUES('stripe',$1,NOW()) ON CONFLICT(provider,event_id) DO NOTHING",[event.id]);return res.json({received:true,ignored:true})}
+  const session=event.data?.object,transactionId=session?.metadata?.transaction_id;
+  if(!transactionId)return res.status(202).json({received:true,matched:false});
+  const txq=await pool.query("SELECT * FROM payment_transactions WHERE id=$1 AND provider='stripe'",[transactionId]),tx=txq.rows[0];
+  if(!tx)return res.status(202).json({received:true,matched:false});
+  if(Number(session.amount_total)!==Number(tx.amount_cents)||String(session.currency||"").toLowerCase()!=="brl")return res.status(400).json({error:"Valor ou moeda da sessão Stripe não confere com a transação."});
+  const inserted=await pool.query("INSERT INTO payment_webhook_events(provider,event_id) VALUES('stripe',$1) ON CONFLICT(provider,event_id) DO NOTHING RETURNING id",[event.id]);
+  if(!inserted.rowCount)return res.json({received:true,duplicate:true});
+  let status="pending";
+  if(event.type==="checkout.session.expired"||event.type==="checkout.session.async_payment_failed")status="cancelled";
+  else if(session.payment_status==="paid"||event.type==="checkout.session.async_payment_succeeded")status="approved";
+  await pool.query("UPDATE payment_transactions SET provider_reference=$2,status=$3,updated_at=NOW() WHERE id=$1",[tx.id,String(session.id||""),status]);
+  const stage=tx.metadata?.stage;
+  if(tx.subscription_id){
+   if(stage==="platform_commission")await pool.query("UPDATE subscriptions SET platform_payment_status=$2,status=CASE WHEN $2='approved' THEN 'pending_payment' ELSE 'pending_payment' END,updated_at=NOW() WHERE id=$1",[tx.subscription_id,status]);
+  }
+  if(tx.metadata?.purchase_id){
+   if(stage==="platform_content")await pool.query("UPDATE content_purchases SET platform_payment_status=$2,status='pending_payment',updated_at=NOW() WHERE id=$1",[tx.metadata.purchase_id,status]);
+  }
+  await pool.query("UPDATE payment_webhook_events SET processed_at=NOW() WHERE id=$1",[inserted.rows[0].id]);
+  res.json({received:true,stage,status});
+ }));
+
  // Checkout avulso de publicações e ingressos de lives.
  app.post("/api/payments/content/checkout",auth,role("fan"),asyncRoute(async(req,res)=>{
-  if(!process.env.MP_ACCESS_TOKEN)return res.status(503).json({error:"Mercado Pago da plataforma não configurado."});
+  if(!process.env.STRIPE_SECRET_KEY)return res.status(503).json({error:"Stripe da plataforma não configurada no servidor."});
   const d=z.object({kind:z.enum(["post","live","call"]),resourceId:z.string().uuid()}).parse(req.body);
   const q=await pool.query(d.kind==="post"?"SELECT id,creator_id,caption AS title,price_cents AS amount_cents,visibility FROM posts WHERE id=$1 AND status='published'":d.kind==="live"?"SELECT id,creator_id,title,ticket_price_cents AS amount_cents,visibility FROM live_sessions WHERE id=$1 AND status='live'":"SELECT id,creator_id,'Chamada particular' AS title,price_cents AS amount_cents,'subscribers' AS visibility FROM call_sessions WHERE id=$1 AND fan_id=$2 AND status='requested'",[d.resourceId,...(d.kind==="call"?[req.user.id]:[])]);
   const item=q.rows[0];if(!item)return res.status(404).json({error:"Conteúdo não encontrado."});
@@ -567,8 +629,9 @@ const mpCreatePreference=async({token,transactionId,title,amountCents,email,subs
   if(!purchase)purchase=(await pool.query("INSERT INTO content_purchases(buyer_id,creator_id,"+field+",amount_cents) VALUES($1,$2,$3,$4) RETURNING *",[req.user.id,item.creator_id,item.id,item.amount_cents])).rows[0];
   const commission=Math.round(Number(item.amount_cents)*(await mpCommissionPercent())/100);
   await pool.query("UPDATE content_purchases SET commission_cents=$2,updated_at=NOW() WHERE id=$1",[purchase.id,commission]);
-  const tx=(await pool.query("INSERT INTO payment_transactions(user_id,creator_id,provider,amount_cents,payment_method,metadata) VALUES($1,$2,'mercadopago',$3,'pix_or_card',$4::jsonb) RETURNING id",[req.user.id,item.creator_id,commission,JSON.stringify({stage:"platform_content",purchase_id:purchase.id,kind:d.kind})])).rows[0];
-  try{const pref=await mpCreatePreference({token:process.env.MP_ACCESS_TOKEN,transactionId:tx.id,title:"Comissão MyFans — "+item.title,amountCents:commission,email:req.user.email,subscriptionId:purchase.id,stage:"content_platform"});await pool.query("UPDATE payment_transactions SET metadata=metadata||$2::jsonb WHERE id=$1",[tx.id,JSON.stringify({checkout_url:pref.init_point})]);await pool.query("UPDATE content_purchases SET platform_payment_transaction_id=$2 WHERE id=$1",[purchase.id,tx.id]);res.status(201).json({purchaseId:purchase.id,checkoutUrl:pref.init_point,commissionCents:commission,contentCents:Number(item.amount_cents)})}catch(e){await pool.query("UPDATE payment_transactions SET status='rejected' WHERE id=$1",[tx.id]);throw e}
+  if(commission<=0)return res.status(400).json({error:"A comissão da plataforma precisa ser maior que zero para iniciar a cobrança Stripe."});
+  const tx=(await pool.query("INSERT INTO payment_transactions(user_id,creator_id,provider,amount_cents,payment_method,metadata) VALUES($1,$2,'stripe',$3,'card',$4::jsonb) RETURNING id",[req.user.id,item.creator_id,commission,JSON.stringify({stage:"platform_content",purchase_id:purchase.id,kind:d.kind})])).rows[0];
+  try{const session=await stripeCreateCheckout({transactionId:tx.id,title:"Comissão MyFans — "+item.title,amountCents:commission,email:req.user.email,purchaseId:purchase.id,stage:"platform_content"});await pool.query("UPDATE payment_transactions SET provider_reference=$2,metadata=metadata||$3::jsonb WHERE id=$1",[tx.id,session.id,JSON.stringify({checkout_url:session.url})]);await pool.query("UPDATE content_purchases SET platform_payment_transaction_id=$2 WHERE id=$1",[purchase.id,tx.id]);res.status(201).json({purchaseId:purchase.id,checkoutUrl:session.url,commissionCents:commission,contentCents:Number(item.amount_cents),provider:"stripe"})}catch(e){await pool.query("UPDATE payment_transactions SET status='rejected' WHERE id=$1",[tx.id]);throw e}
  }));
  app.post("/api/payments/content/:id/creator-checkout",auth,role("fan"),asyncRoute(async(req,res)=>{
   const p=(await pool.query("SELECT cp.*,u.display_name FROM content_purchases cp JOIN users u ON u.id=cp.creator_id WHERE cp.id=$1 AND cp.buyer_id=$2",[req.params.id,req.user.id])).rows[0];
@@ -596,7 +659,7 @@ const failMpOAuthAttempt=async({attemptId=null,creatorId=null,stage,failureCode,
 };
 const advanceMpOAuthAttempt=async(attemptId,stage)=>pool.query("UPDATE mercadopago_oauth_attempts SET stage=$2 WHERE id=$1 AND status='started'",[attemptId,stage]);
 
-app.get("/api/payments/config",asyncRoute(async(_req,res)=>res.json({provider:"Mercado Pago",twoStage:true,commissionPercent:await mpCommissionPercent(),platformConfigured:Boolean(process.env.MP_ACCESS_TOKEN),creatorOAuthConfigured:Boolean(process.env.MP_CLIENT_ID&&process.env.MP_CLIENT_SECRET&&process.env.MP_REDIRECT_URI)})));
+app.get("/api/payments/config",asyncRoute(async(_req,res)=>res.json({provider:"Stripe + Mercado Pago",platformProvider:"Stripe",creatorProvider:"Mercado Pago",twoStage:true,commissionPercent:await mpCommissionPercent(),platformConfigured:Boolean(process.env.STRIPE_SECRET_KEY&&process.env.STRIPE_WEBHOOK_SECRET),creatorOAuthConfigured:Boolean(process.env.MP_CLIENT_ID&&process.env.MP_CLIENT_SECRET&&process.env.MP_REDIRECT_URI)})));
 app.get("/api/creator/mercadopago/status",auth,role("creator"),asyncRoute(async(req,res)=>{const q=await pool.query("SELECT mp_user_id,nickname,connected_at FROM creator_mp_accounts WHERE creator_id=$1",[req.user.id]);res.json({connected:Boolean(q.rows[0]),account:q.rows[0]||null})}));
 app.get("/api/creator/mercadopago/connect",auth,role("creator"),asyncRoute(async(req,res)=>{
  const attempt=(await pool.query("INSERT INTO mercadopago_oauth_attempts(creator_id,stage) VALUES($1,'configuration_check') RETURNING id",[req.user.id])).rows[0];
@@ -648,14 +711,15 @@ app.get("/api/payments/mercadopago/oauth/callback",asyncRoute(async(req,res)=>{
  res.redirect(mpFrontend()+"/?mp_connect=success");
 }));
 app.post("/api/payments/subscriptions/checkout",auth,role("fan"),asyncRoute(async(req,res)=>{
- if(!process.env.MP_ACCESS_TOKEN)return res.status(503).json({error:"A conta Mercado Pago da plataforma ainda não foi configurada no Render."});
+ if(!process.env.STRIPE_SECRET_KEY)return res.status(503).json({error:"Stripe da plataforma ainda não foi configurada no Render."});
  const d=z.object({creatorId:z.string().uuid()}).parse(req.body);if(d.creatorId===req.user.id)return res.status(400).json({error:"Não é possível assinar o próprio perfil."});
  const c=await pool.query("SELECT cp.monthly_price_cents,u.display_name FROM creator_profiles cp JOIN users u ON u.id=cp.user_id WHERE cp.user_id=$1 AND u.status='active'",[d.creatorId]);if(!c.rows[0])return res.status(404).json({error:"Criador não encontrado."});
  const connected=await pool.query("SELECT 1 FROM creator_mp_accounts WHERE creator_id=$1",[d.creatorId]);if(!connected.rowCount)return res.status(409).json({error:"Este criador ainda não conectou sua conta Mercado Pago."});
  const price=Number(c.rows[0].monthly_price_cents);if(price<500)return res.status(400).json({error:"Este criador ainda não definiu o preço mensal da assinatura."});const commission=Math.round(price*(await mpCommissionPercent())/100);
  const sub=await pool.query("INSERT INTO subscriptions(creator_id,subscriber_id,status,price_cents,commission_cents,platform_payment_status,creator_payment_status) VALUES($1,$2,'pending_payment',$3,$4,'pending','pending') ON CONFLICT(creator_id,subscriber_id) DO UPDATE SET status='pending_payment',price_cents=EXCLUDED.price_cents,commission_cents=EXCLUDED.commission_cents,platform_payment_status='pending',creator_payment_status='pending',platform_payment_transaction_id=NULL,creator_payment_transaction_id=NULL,updated_at=NOW() RETURNING id,price_cents,commission_cents",[d.creatorId,req.user.id,price,commission]);
- const tx=await pool.query("INSERT INTO payment_transactions(user_id,creator_id,subscription_id,provider,amount_cents,payment_method,metadata) VALUES($1,$2,$3,'mercadopago',$4, 'pix_or_card',jsonb_build_object('stage','platform_commission')) RETURNING id",[req.user.id,d.creatorId,sub.rows[0].id,commission]);
- try{const p=await mpCreatePreference({token:process.env.MP_ACCESS_TOKEN,transactionId:tx.rows[0].id,title:"Comissão MyFans — "+c.rows[0].display_name,amountCents:commission,email:req.user.email,subscriptionId:sub.rows[0].id,stage:"platform"});await pool.query("UPDATE payment_transactions SET metadata=metadata||$2::jsonb WHERE id=$1",[tx.rows[0].id,JSON.stringify({preference_id:p.id,checkout_url:p.init_point})]);await pool.query("UPDATE subscriptions SET platform_payment_transaction_id=$2 WHERE id=$1",[sub.rows[0].id,tx.rows[0].id]);res.status(201).json({subscriptionId:sub.rows[0].id,stage:"platform_commission",commissionCents:commission,planCents:price,totalCents:commission+price,checkoutUrl:p.init_point})}catch(e){await pool.query("UPDATE payment_transactions SET status='rejected' WHERE id=$1",[tx.rows[0].id]);throw e}
+ if(commission<=0)return res.status(400).json({error:"A comissão da plataforma precisa ser maior que zero para iniciar a cobrança Stripe."});
+ const tx=await pool.query("INSERT INTO payment_transactions(user_id,creator_id,subscription_id,provider,amount_cents,payment_method,metadata) VALUES($1,$2,$3,'stripe',$4,'card',jsonb_build_object('stage','platform_commission')) RETURNING id",[req.user.id,d.creatorId,sub.rows[0].id,commission]);
+ try{const session=await stripeCreateCheckout({transactionId:tx.rows[0].id,title:"Comissão MyFans — "+c.rows[0].display_name,amountCents:commission,email:req.user.email,subscriptionId:sub.rows[0].id,stage:"platform_commission"});await pool.query("UPDATE payment_transactions SET provider_reference=$2,metadata=metadata||$3::jsonb WHERE id=$1",[tx.rows[0].id,session.id,JSON.stringify({checkout_url:session.url})]);await pool.query("UPDATE subscriptions SET platform_payment_transaction_id=$2 WHERE id=$1",[sub.rows[0].id,tx.rows[0].id]);res.status(201).json({subscriptionId:sub.rows[0].id,stage:"platform_commission",commissionCents:commission,planCents:price,totalCents:commission+price,checkoutUrl:session.url,provider:"stripe"})}catch(e){await pool.query("UPDATE payment_transactions SET status='rejected' WHERE id=$1",[tx.rows[0].id]);throw e}
 }));
 app.post("/api/payments/subscriptions/:id/creator-checkout",auth,role("fan"),asyncRoute(async(req,res)=>{
  const q=await pool.query("SELECT s.*,u.display_name FROM subscriptions s JOIN users u ON u.id=s.creator_id WHERE s.id=$1 AND s.subscriber_id=$2",[req.params.id,req.user.id]);if(!q.rows[0])return res.status(404).json({error:"Assinatura não encontrada."});const s=q.rows[0];
