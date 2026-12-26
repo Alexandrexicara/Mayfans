@@ -1,5 +1,4 @@
 const express = require("express");
-const crypto = require("crypto");
 const cors = require("cors");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
@@ -561,7 +560,7 @@ const mpCreatePreference=async({token,transactionId,title,amountCents,email,subs
   const data=await r.json().catch(()=>({}));if(!r.ok){const e=new Error(data.error?.message||"Falha ao criar checkout Stripe.");e.status=r.status;throw e}return data;
  };
  const stripeCreateCheckout=async({transactionId,title,amountCents,email,subscriptionId,stage,purchaseId})=>{
-  const base=mpFrontend().replace(/\\/$/,""),success=new URLSearchParams({stripe_payment:"success",stage});
+  const base=mpFrontend().replace(/\/$/,""),success=new URLSearchParams({stripe_payment:"success",stage});
   if(subscriptionId)success.set("subscription_id",subscriptionId);
   if(purchaseId)success.set("purchase_id",purchaseId);
   const cancel=new URLSearchParams({stripe_payment:"cancelled",stage});
