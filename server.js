@@ -671,7 +671,7 @@ app.get("/api/creator/mercadopago/connect",auth,role("creator"),asyncRoute(async
   await pool.query("INSERT INTO mercadopago_oauth_states(state_hash,creator_id,attempt_id,code_verifier_enc,expires_at) VALUES($1,$2,$3,$4,NOW()+INTERVAL '10 minutes')",[hash,req.user.id,attempt.id,mpEncrypt(verifier)]);
   await advanceMpOAuthAttempt(attempt.id,'authorization_redirect');
  }catch(e){await failMpOAuthAttempt({attemptId:attempt.id,stage:'state_creation',failureCode:'oauth_state_persistence_failed',failureMessage:'O backend não conseguiu preparar o estado seguro da tentativa.',providerErrorCode:e.code||null});throw e;}
- const url=new URL("https://auth.mercadopago.com/authorization");url.searchParams.set("client_id",process.env.MP_CLIENT_ID);url.searchParams.set("response_type","code");url.searchParams.set("platform_id","mp");url.searchParams.set("state",raw);url.searchParams.set("redirect_uri",process.env.MP_REDIRECT_URI);url.searchParams.set("code_challenge",challenge);url.searchParams.set("code_challenge_method","S256");res.json({url:url.toString()});
+ const url=new URL("https://auth.mercadopago.com.br/authorization");url.searchParams.set("client_id",process.env.MP_CLIENT_ID);url.searchParams.set("response_type","code");url.searchParams.set("platform_id","mp");url.searchParams.set("state",raw);url.searchParams.set("redirect_uri",process.env.MP_REDIRECT_URI);url.searchParams.set("code_challenge",challenge);url.searchParams.set("code_challenge_method","S256");res.json({url:url.toString()});
 }));
 app.get("/api/payments/mercadopago/oauth/callback",asyncRoute(async(req,res)=>{
  const code=String(req.query.code||""),rawState=String(req.query.state||""),stateHash=rawState?crypto.createHash("sha256").update(rawState).digest("hex"):"";
