@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS call_sessions (
  creator_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  fan_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  status VARCHAR(20) NOT NULL DEFAULT 'requested' CHECK(status IN ('requested','accepted','rejected','ended','live')),
+ media_mode VARCHAR(10) NOT NULL DEFAULT 'video' CHECK(media_mode IN ('audio','video')),
  offer JSONB,
  answer JSONB,
  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -254,6 +255,7 @@ ALTER TABLE creator_profiles ADD CONSTRAINT creator_profiles_call_price_cents_ch
 ALTER TABLE posts ADD COLUMN IF NOT EXISTS price_cents INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE live_sessions ADD COLUMN IF NOT EXISTS ticket_price_cents INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE call_sessions ADD COLUMN IF NOT EXISTS price_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE call_sessions ADD COLUMN IF NOT EXISTS media_mode VARCHAR(10) NOT NULL DEFAULT 'video';
 CREATE TABLE IF NOT EXISTS content_purchases (
  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
  buyer_id UUID NOT NULL REFERENCES users(id),

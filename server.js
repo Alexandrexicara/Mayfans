@@ -14,7 +14,15 @@ const PORT = process.env.PORT || 3000;
 cloudinary.config({ cloud_name:process.env.CLOUDINARY_CLOUD_NAME,api_key:process.env.CLOUDINARY_API_KEY,api_secret:process.env.CLOUDINARY_API_SECRET });
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.DATABASE_SSL === "false" ? false : { rejectUnauthorized: false } });
 app.set("trust proxy", 1);
-app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
+app.use(helmet({
+ crossOriginResourcePolicy:{policy:"cross-origin"},
+ contentSecurityPolicy:{directives:{
+  scriptSrc:["'self'","https://download.agora.io"],
+  connectSrc:["'self'","https:","wss:"],
+  mediaSrc:["'self'","blob:"],
+  workerSrc:["'self'","blob:"]
+ }}
+}));
 app.use(cors({ origin: (process.env.CORS_ORIGIN || "*").split(",").map(s => s.trim()), credentials: false }));
 app.use(express.json({ limit: "1mb" }));
 app.use("/api/auth", rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false }));
@@ -302,6 +310,7 @@ app.post("/api/admin/bootstrap",rateLimit({windowMs:3600000,limit:5}),asyncRoute
 }));
 
 const crypto = require("crypto");
+const { RtcTokenBuilder, Role: AgoraRole } = require("./lib/agora/src/RtcTokenBuilder2");
 const isMember = async (creatorId, fanId) => {
   const q=await pool.query("SELECT 1 FROM subscriptions WHERE creator_id=$1 AND subscriber_id=$2 AND status='active' LIMIT 1",[creatorId,fanId]);
   return q.rowCount>0;
@@ -385,17 +394,51 @@ app.get("/api/media/:id/delivery",auth,asyncRoute(async(req,res)=>{
 	 const url=cloudinary.url(asset.public_id,{secure:true,sign_url:true,type:"authenticated",resource_type:asset.resource_type,auth_token:{key:process.env.CLOUDINARY_AUTH_TOKEN_KEY,duration:300}});
  res.json({url,expiresIn:300});
 }));
+
+app.get("/api/agora/token",auth,asyncRoute(async(req,res)=>{
+ const appId=String(process.env.AGORA_APP_ID||"").trim();
+ const appCertificate=String(process.env.AGORA_APP_CERTIFICATE||"").trim();
+ if(!appId||!appCertificate)return res.status(503).json({error:"A integração Agora ainda não está completa no servidor. Confira AGORA_APP_ID e AGORA_APP_CERTIFICATE no Render."});
+ const kind=String(req.query.kind||"");
+ const resourceId=String(req.query.id||"");
+ if(!["call","live"].includes(kind)||!z.string().uuid().safeParse(resourceId).success)return res.status(400).json({error:"Sala de comunicação inválida."});
+ let channelName,tokenRole=AgoraRole.PUBLISHER;
+ if(kind==="call"){
+  const q=await pool.query("SELECT * FROM call_sessions WHERE id=$1 AND (creator_id=$2 OR fan_id=$2)",[resourceId,req.user.id]);
+  const call=q.rows[0];
+  if(!call)return res.status(404).json({error:"Chamada não encontrada ou sem autorização."});
+  if(!["accepted","live"].includes(call.status))return res.status(409).json({error:"A chamada ainda não foi aceite pelo criador."});
+  if(Number(call.price_cents||0)>0){
+   const paid=await pool.query("SELECT 1 FROM content_purchases WHERE call_id=$1 AND buyer_id=$2 AND status='paid' LIMIT 1",[resourceId,req.user.id]);
+   if(!paid.rowCount)return res.status(402).json({error:"O pagamento da chamada ainda não foi confirmado."});
+  }
+  channelName="myfans_call_"+resourceId.replace(/-/g,"");
+ }else{
+  const q=await pool.query("SELECT id,creator_id,status FROM live_sessions WHERE id=$1 AND status='live'",[resourceId]);
+  const live=q.rows[0];
+  if(!live)return res.status(404).json({error:"A transmissão já terminou ou não existe."});
+  const member=await pool.query("SELECT 1 FROM live_participants WHERE live_id=$1 AND user_id=$2",[resourceId,req.user.id]);
+  if(!member.rowCount)return res.status(403).json({error:"Entre na transmissão antes de obter o token."});
+  if(live.creator_id!==req.user.id)tokenRole=AgoraRole.SUBSCRIBER;
+  channelName="myfans_live_"+resourceId.replace(/-/g,"");
+ }
+ const uid=(Number.parseInt(crypto.createHash("sha256").update(String(req.user.id)).digest("hex").slice(0,8),16)>>>0)||1;
+ const token=RtcTokenBuilder.buildTokenWithUid(appId,appCertificate,channelName,uid,tokenRole,3600,3600);
+ res.set("Cache-Control","no-store");
+ res.json({appId,channel:channelName,token,uid,expiresIn:3600});
+}));
+
 app.post("/api/calls",auth,asyncRoute(async(req,res)=>{
-  const d=z.object({creatorId:z.string().uuid()}).parse(req.body);
+  const d=z.object({creatorId:z.string().uuid(),mediaMode:z.enum(["audio","video"]).default("video")}).parse(req.body);
   const creator=await pool.query("SELECT id,role FROM users WHERE id=$1 AND status='active'",[d.creatorId]);
   if(!creator.rows[0] || creator.rows[0].role!=="creator" || req.user.role!=="fan") return res.status(400).json({error:"Chamada deve ser solicitada a um criador."});
   if(!(await isMember(d.creatorId,req.user.id))) return res.status(403).json({error:"É necessária uma assinatura ativa."});
-  const profile=await pool.query("SELECT call_price_cents FROM creator_profiles WHERE user_id=$1",[d.creatorId]);const callPrice=Number(profile.rows[0]?.call_price_cents||0);const {rows}=await pool.query("INSERT INTO call_sessions(creator_id,fan_id,price_cents) VALUES($1,$2,$3) RETURNING id,creator_id,fan_id,price_cents,status,created_at",[d.creatorId,req.user.id,callPrice]);
+  const profile=await pool.query("SELECT call_price_cents FROM creator_profiles WHERE user_id=$1",[d.creatorId]);const callPrice=Number(profile.rows[0]?.call_price_cents||0);const {rows}=await pool.query("INSERT INTO call_sessions(creator_id,fan_id,price_cents,media_mode) VALUES($1,$2,$3,$4) RETURNING id,creator_id,fan_id,price_cents,media_mode,status,created_at",[d.creatorId,req.user.id,callPrice,d.mediaMode]);
   res.status(201).json({call:rows[0]});
 }));
 app.get("/api/calls",auth,asyncRoute(async(req,res)=>{
  const field=req.user.role==="creator"?"creator_id":"fan_id";
- const {rows}=await pool.query("SELECT c.id,c.creator_id,c.fan_id,c.status,c.created_at,u.display_name AS other_name FROM call_sessions c JOIN users u ON u.id=CASE WHEN c.creator_id=$1 THEN c.fan_id ELSE c.creator_id END WHERE c."+field+"=$1 AND c.status IN ('requested','accepted','live') ORDER BY c.created_at DESC LIMIT 50",[req.user.id]);
+ const {rows}=await pool.query("SELECT c.id,c.creator_id,c.fan_id,c.status,c.media_mode,c.created_at,u.display_name AS other_name FROM call_sessions c JOIN users u ON u.id=CASE WHEN c.creator_id=$1 THEN c.fan_id ELSE c.creator_id END WHERE c."+field+"=$1 AND c.status IN ('requested','accepted','live') ORDER BY c.created_at DESC LIMIT 50",[req.user.id]);
  res.json({calls:rows});
 }));
 app.get("/api/calls/ice-config",auth,(req,res)=>{
@@ -451,10 +494,16 @@ app.post("/api/lives/:id/join",auth,asyncRoute(async(req,res)=>{
 	 if(live.creator_id!==req.user.id){const connected=await pool.query("SELECT 1 FROM creator_mp_accounts WHERE creator_id=$1",[live.creator_id]);if(!connected.rowCount)return res.status(403).json({error:"O criador ainda não conectou o Mercado Pago; a live está visível, mas o acesso ainda não está liberado."});}
 	 if(live.creator_id!==req.user.id && live.visibility!=="public" && !(await isMember(live.creator_id,req.user.id)))return res.status(403).json({error:"Assinatura ativa necessária para assistir."});
 	  if(live.creator_id!==req.user.id && Number(live.ticket_price_cents||0)>0){const paid=await pool.query("SELECT 1 FROM content_purchases WHERE live_id=$1 AND buyer_id=$2 AND status='paid'",[live.id,req.user.id]);if(!paid.rowCount)return res.status(402).json({error:"Esta live exige ingresso. Compre o acesso antes de assistir.",ticketPriceCents:live.ticket_price_cents});}
- const count=await pool.query("SELECT COUNT(*)::int AS n FROM live_participants WHERE live_id=$1",[live.id]); if(live.creator_id!==req.user.id && count.rows[0].n>=6)return res.status(409).json({error:"Esta transmissão atingiu o limite de 5 espectadores simultâneos."});
  await pool.query("INSERT INTO live_participants(live_id,user_id) VALUES($1,$2) ON CONFLICT(live_id,user_id) DO UPDATE SET last_seen_at=NOW()",[live.id,req.user.id]);
  res.json({live:{id:live.id,creatorId:live.creator_id,title:live.title,visibility:live.visibility}});
 }));
+
+app.post("/api/lives/:id/heartbeat",auth,asyncRoute(async(req,res)=>{
+ const q=await pool.query("UPDATE live_participants p SET last_seen_at=NOW() FROM live_sessions l WHERE p.live_id=$1 AND p.user_id=$2 AND l.id=p.live_id AND l.status='live' RETURNING p.live_id",[req.params.id,req.user.id]);
+ if(!q.rowCount)return res.status(404).json({error:"Participação na live não encontrada."});
+ res.json({ok:true});
+}));
+
 app.get("/api/lives/:id/participants",auth,role("creator"),asyncRoute(async(req,res)=>{
  const owner=await pool.query("SELECT 1 FROM live_sessions WHERE id=$1 AND creator_id=$2 AND status='live'",[req.params.id,req.user.id]);
  if(!owner.rowCount)return res.status(404).json({error:"Transmissão ativa não encontrada."});

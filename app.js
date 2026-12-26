@@ -198,101 +198,115 @@ async function messages(){
 }
 
 
-let liveTimer=null,liveStream=null,liveRoomId=null,liveHostPCs=new Map(),liveViewerPC=null;
+
+let liveTimer=null,liveRoomId=null,liveClient=null,liveTracks=[];
 async function lives(){
  if(!state.user)return login();
- shell('<section class="dashboard"><span class="eyebrow">Ao vivo</span><h1>Transmissões ao vivo</h1><p>Lives com áudio e vídeo. Esta versão usa conexão direta gratuita e suporta até cinco espectadores simultâneos por sala. Algumas redes restritivas podem bloquear a conexão.</p>'+(state.user.role==='creator'?'<form id="live-form" class="panel"><h2>Iniciar transmissão</h2><label>Título<input name="title" required maxlength="160"></label><label>Descrição<textarea name="description" maxlength="1000"></textarea></label><label>Acesso<select name="visibility"><option value="subscribers">Somente assinantes</option><option value="public">Público</option></select></label><label>Preço do ingresso da live (R$)<input name="ticketPrice" type="number" min="0" max="1000000" step=".01" value="0" required><small>0 = sem ingresso; informe o valor para cobrar entrada.</small></label><button class="btn primary">Entrar ao vivo</button></form>':'')+'<div class="panel"><h2>Lives disponíveis</h2><div id="live-list">Carregando…</div></div><div id="live-stage"></div></section>');
+ shell('<section class="dashboard"><span class="eyebrow">Ao vivo</span><h1>Transmissões ao vivo</h1><p>Transmissões de áudio e vídeo com a tecnologia Agora. O criador define se a live é pública, exclusiva para assinantes ou paga por ingresso.</p>'+(state.user.role==='creator'?'<form id="live-form" class="panel"><h2>Iniciar transmissão</h2><label>Título<input name="title" required maxlength="160"></label><label>Descrição<textarea name="description" maxlength="1000"></textarea></label><label>Acesso<select name="visibility"><option value="subscribers">Somente assinantes</option><option value="public">Público</option></select></label><label>Preço do ingresso da live (R$)<input name="ticketPrice" type="number" min="0" max="1000000" step=".01" value="0" required><small>0 = sem ingresso; informe o valor para cobrar entrada.</small></label><button class="btn primary">Entrar ao vivo</button></form>':'')+'<div class="panel"><h2>Lives disponíveis</h2><div id="live-list">Carregando…</div></div><div id="live-stage"></div></section>');
  const refresh=async()=>{try{const d=await api('/lives');$('#live-list').innerHTML=d.lives.length?d.lives.map(x=>'<article class="feed-line"><b>'+esc(x.title)+'</b><small>'+esc(x.display_name)+' · '+x.viewers+' espectadores · '+(Number(x.ticket_price_cents)>0?money(x.ticket_price_cents):"Grátis")+'</small> '+(Number(x.ticket_price_cents)>0&&!x.has_ticket&&x.creator_id!==state.user.id?'<button class="btn primary" data-buy-live="'+x.id+'">Comprar ingresso</button>':'<button class="btn primary" data-join-live="'+x.id+'">Assistir</button>')+'</article>').join(''):'Nenhuma live acontecendo agora.';document.querySelectorAll('[data-join-live]').forEach(b=>b.onclick=()=>joinLive(b.dataset.joinLive));document.querySelectorAll("[data-buy-live]").forEach(b=>b.onclick=async()=>{try{const p=await api("/payments/content/checkout",{method:"POST",body:JSON.stringify({kind:"live",resourceId:b.dataset.buyLive})});window.location.href=p.checkoutUrl}catch(e){notice(e.message,true)}})}catch(e){$('#live-list').textContent=e.message}};
  if(state.user.role==='creator')$('#live-form').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);try{const d=await api('/lives',{method:'POST',body:JSON.stringify({title:f.get('title'),description:f.get('description'),visibility:f.get('visibility'),ticketPriceCents:Math.round(Number(f.get('ticketPrice')||0)*100)})});await startLiveHost(d.live.id);refresh()}catch(x){notice(x.message,true)}};
  await refresh();
 }
-async function liveSend(roomId,recipientId,payload){return api('/lives/'+roomId+'/signals',{method:'POST',body:JSON.stringify({recipientId,payload})})}
 async function stopLive(host){
  if(liveTimer){clearInterval(liveTimer);liveTimer=null}
- if(liveStream){liveStream.getTracks().forEach(t=>t.stop());liveStream=null}
- if(liveViewerPC){liveViewerPC.close();liveViewerPC=null}
- for(const pc of liveHostPCs.values())pc.close();liveHostPCs.clear();
+ if(liveTracks.length){liveTracks.forEach(t=>{try{t.stop();t.close()}catch{}});liveTracks=[]}
+ if(liveClient){try{await liveClient.leave()}catch{}liveClient=null}
  const id=liveRoomId;liveRoomId=null;
  if(id){try{if(host)await api('/lives/'+id+'/end',{method:'PATCH'});else await api('/lives/'+id+'/leave',{method:'POST'})}catch{}}
  const stage=$('#live-stage');if(stage)stage.innerHTML='<p class="muted">Transmissão encerrada.</p>';
 }
 async function startLiveHost(roomId){
+ if(!window.AgoraRTC)throw new Error("O SDK Agora não carregou. Atualize a página e tente novamente.");
  liveRoomId=roomId;
- $('#live-stage').innerHTML='<div class="panel"><h2>Você está ao vivo</h2><video id="live-local" autoplay muted playsinline class="live-video"></video><p id="live-status" class="muted">Preparando transmissão…</p><button class="btn primary" id="end-live">Encerrar live</button></div>';
+ $('#live-stage').innerHTML='<div class="panel"><h2>Você está ao vivo</h2><div id="live-local" class="live-video"></div><p id="live-status" class="muted">A ligar à Agora…</p><button class="btn primary" id="end-live">Encerrar live</button></div>';
  $('#end-live').onclick=()=>stopLive(true);
  try{
-  const cfg=await api('/calls/ice-config');liveStream=await navigator.mediaDevices.getUserMedia({audio:true,video:true});$('#live-local').srcObject=liveStream;
-  let last=0;const peers=new Map();
-  const poll=async()=>{if(liveRoomId!==roomId)return;try{const r=await api('/lives/'+roomId+'/signals?after='+last);for(const s of r.signals){last=Math.max(last,Number(s.id));const p=s.payload||{},viewer=s.sender_id;
-    if(p.type==='offer'){let pc=peers.get(viewer);if(!pc){pc=new RTCPeerConnection({iceServers:cfg.iceServers});peers.set(viewer,pc);liveHostPCs.set(viewer,pc);liveStream.getTracks().forEach(t=>pc.addTrack(t,liveStream));pc.onicecandidate=e=>{if(e.candidate)liveSend(roomId,viewer,{type:'candidate',candidate:e.candidate.toJSON()}).catch(()=>{})};pc.onconnectionstatechange=()=>{if(pc.connectionState==='failed'||pc.connectionState==='closed'){pc.close();peers.delete(viewer);liveHostPCs.delete(viewer)}}}await pc.setRemoteDescription(new RTCSessionDescription(p.description));const answer=await pc.createAnswer();await pc.setLocalDescription(answer);await liveSend(roomId,viewer,{type:'answer',description:pc.localDescription})}
-    else if(p.type==='candidate'){const pc=peers.get(viewer);if(pc&&pc.remoteDescription)await pc.addIceCandidate(new RTCIceCandidate(p.candidate))}
-   }$('#live-status').textContent='Transmitindo. Participantes conectados: '+peers.size+' (máximo 5).'}catch(e){const s=$('#live-status');if(s)s.textContent=e.message}};await poll();liveTimer=setInterval(poll,900);
- }catch(e){$('#live-status').textContent=e.name==='NotAllowedError'?'Permita câmera e microfone no navegador.':e.message;notice(e.message,true)}
+  const auth=await api('/agora/token?kind=live&id='+encodeURIComponent(roomId));
+  liveClient=AgoraRTC.createClient({mode:'live',codec:'vp8'});
+  liveClient.on('connection-state-change',(current)=>{const s=$('#live-status');if(s)s.textContent=current==='CONNECTED'?'Transmitindo ao vivo pela Agora.':('Estado da conexão: '+current)});
+  liveClient.on('token-privilege-will-expire',async()=>{try{const fresh=await api('/agora/token?kind=live&id='+encodeURIComponent(roomId));await liveClient.renewToken(fresh.token)}catch(e){notice(e.message,true)}});
+  await liveClient.setClientRole('host');
+  await liveClient.join(auth.appId,auth.channel,auth.token,auth.uid);
+  const audio=await AgoraRTC.createMicrophoneAudioTrack();
+  const video=await AgoraRTC.createCameraVideoTrack();
+  liveTracks=[audio,video];
+  await liveClient.publish(liveTracks);
+  video.play('live-local');
+  const status=$('#live-status');if(status)status.textContent='Você está ao vivo. A audiência pode entrar conforme as regras de acesso.';
+  liveTimer=setInterval(()=>api('/lives/'+roomId+'/heartbeat',{method:'POST'}).catch(()=>{}),45000);
+ }catch(e){const status=$('#live-status');if(status)status.textContent=e.message;notice(e.message,true);await stopLive(true)}
 }
 async function joinLive(roomId){
  if(liveRoomId)await stopLive(false);
+ if(!window.AgoraRTC)return notice("O SDK Agora não carregou. Atualize a página e tente novamente.",true);
  liveRoomId=roomId;
- $('#live-stage').innerHTML='<div class="panel"><h2>Assistindo transmissão</h2><video id="live-remote" autoplay playsinline controls class="live-video"></video><p id="live-status" class="muted">Conectando à transmissão…</p><button class="btn outline" id="leave-live">Sair da live</button></div>';
+ $('#live-stage').innerHTML='<div class="panel"><h2>Assistindo transmissão</h2><div id="live-remote" class="live-video"></div><p id="live-status" class="muted">A entrar na transmissão…</p><button class="btn outline" id="leave-live">Sair da live</button></div>';
  $('#leave-live').onclick=()=>stopLive(false);
  try{
-  const joined=await api('/lives/'+roomId+'/join',{method:'POST'});const creatorId=joined.live.creatorId;const cfg=await api('/calls/ice-config');liveViewerPC=new RTCPeerConnection({iceServers:cfg.iceServers});liveViewerPC.ontrack=e=>{$('#live-remote').srcObject=e.streams[0]};liveViewerPC.onicecandidate=e=>{if(e.candidate)liveSend(roomId,creatorId,{type:'candidate',candidate:e.candidate.toJSON()}).catch(()=>{})};
-  const offer=await liveViewerPC.createOffer();await liveViewerPC.setLocalDescription(offer);await liveSend(roomId,creatorId,{type:'offer',description:liveViewerPC.localDescription});
-  let last=0,ready=false,queue=[];const poll=async()=>{if(liveRoomId!==roomId)return;try{const r=await api('/lives/'+roomId+'/signals?after='+last);for(const s of r.signals){last=Math.max(last,Number(s.id));const p=s.payload||{};if(p.type==='answer'){await liveViewerPC.setRemoteDescription(new RTCSessionDescription(p.description));ready=true;while(queue.length)await liveViewerPC.addIceCandidate(new RTCIceCandidate(queue.shift()))}else if(p.type==='candidate'){if(ready)await liveViewerPC.addIceCandidate(new RTCIceCandidate(p.candidate));else queue.push(p.candidate)}}if(liveViewerPC.connectionState==='connected')$('#live-status').textContent='Você está assistindo ao vivo.';else if(liveViewerPC.connectionState==='failed')$('#live-status').textContent='Não conectou diretamente. Esta versão gratuita não usa relay; a rede pode bloquear a live.'}catch(e){const s=$('#live-status');if(s)s.textContent=e.message}};await poll();liveTimer=setInterval(poll,900);
- }catch(e){$('#live-status').textContent=e.message;notice(e.message,true)}
+  const joined=await api('/lives/'+roomId+'/join',{method:'POST'});
+  const auth=await api('/agora/token?kind=live&id='+encodeURIComponent(roomId));
+  liveClient=AgoraRTC.createClient({mode:'live',codec:'vp8'});
+  liveClient.on('user-published',async(user,mediaType)=>{try{await liveClient.subscribe(user,mediaType);if(mediaType==='video')user.videoTrack.play('live-remote');if(mediaType==='audio')user.audioTrack.play();const s=$('#live-status');if(s)s.textContent='Você está assistindo à transmissão ao vivo.'}catch(e){notice(e.message,true)}});
+  liveClient.on('user-unpublished',(_,mediaType)=>{if(mediaType==='video'){const el=$('#live-remote');if(el)el.innerHTML='O criador pausou o vídeo.'}});
+  liveClient.on('token-privilege-will-expire',async()=>{try{const fresh=await api('/agora/token?kind=live&id='+encodeURIComponent(roomId));await liveClient.renewToken(fresh.token)}catch(e){notice(e.message,true)}});
+  await liveClient.setClientRole('audience');
+  await liveClient.join(auth.appId,auth.channel,auth.token,auth.uid);
+  const s=$('#live-status');if(s)s.textContent='Ligado à transmissão. A aguardar áudio e vídeo…';
+  liveTimer=setInterval(()=>api('/lives/'+roomId+'/heartbeat',{method:'POST'}).catch(()=>{}),45000);
+ }catch(e){const s=$('#live-status');if(s)s.textContent=e.message;notice(e.message,true)}
 }
 
-let activeCallPC=null,activeCallStream=null,activeCallTimer=null,activeCallId=null;
+let activeCallClient=null,activeCallTracks=[],activeCallTimer=null,activeCallId=null;
 async function calls(){
  if(!state.user)return login();
- shell('<section class="dashboard"><span class="eyebrow">Conexão privada</span><h1>Chamadas de vídeo</h1><p>Chamadas individuais entre criadores e assinantes com assinatura ativa. A conexão é direta e gratuita; algumas redes restritivas podem impedir a chamada. Permita o acesso à câmera e ao microfone quando solicitado.</p><div class="panel">'+(state.user.role==='fan'?'<label>Escolha o criador<select id="call-creator"><option value="">Carregando criadores…</option></select></label><small id="call-price-note">O preço da chamada aparecerá ao escolher um criador.</small><button class="btn primary" id="request-call">Solicitar chamada</button>':'<p>Solicitações e chamadas da sua comunidade.</p>')+'<div id="call-list">Carregando chamadas…</div></div><div id="call-stage"></div></section>');
- const refresh=async()=>{try{const d=await api('/calls');$('#call-list').innerHTML=d.calls.length?d.calls.map(x=>'<article class="feed-line"><b>'+esc(x.other_name)+'</b><small>'+esc(x.status)+'</small> '+(state.user.role==='creator'&&x.status==='requested'?'<button class="btn primary" data-accept-call="'+x.id+'">Aceitar</button>':'<button class="btn outline" data-open-call="'+x.id+'">Abrir chamada</button>')+'</article>').join(''):'Nenhuma chamada no momento.';document.querySelectorAll('[data-accept-call]').forEach(b=>b.onclick=async()=>{try{await api('/calls/'+b.dataset.acceptCall,{method:'PATCH',body:JSON.stringify({status:'accepted'})});await refresh();openCall(b.dataset.acceptCall,false)}catch(e){notice(e.message,true)}});document.querySelectorAll('[data-open-call]').forEach(b=>b.onclick=()=>openCall(b.dataset.openCall,state.user.role==='fan'))}catch(e){$('#call-list').textContent=e.message}};
- if(state.user.role==='fan'){try{const d=await api('/creators');const selector=$('#call-creator'),priceNote=$('#call-price-note');selector.innerHTML='<option value="">Selecione</option>'+d.creators.map(x=>'<option value="'+x.id+'">'+esc(x.display_name)+' · '+(Number(x.call_price_cents)>0?money(x.call_price_cents)+' por chamada':'incluída na assinatura')+'</option>').join('');selector.onchange=()=>{const creator=d.creators.find(x=>x.id===selector.value);priceNote.textContent=!creator?'O preço da chamada aparecerá ao escolher um criador.':Number(creator.call_price_cents)>0?'Preço definido pelo criador: '+money(creator.call_price_cents)+' por chamada. A cobrança será apresentada antes de continuar.':'Chamada incluída na assinatura ativa.'};$('#request-call').onclick=async()=>{const creatorId=selector.value;if(!creatorId)return notice('Selecione um criador.',true);try{const d=await api('/calls',{method:'POST',body:JSON.stringify({creatorId})});if(Number(d.call.price_cents)>0){const p=await api('/payments/content/checkout',{method:'POST',body:JSON.stringify({kind:'call',resourceId:d.call.id})});window.location.href=p.checkoutUrl;return}notice('Solicitação enviada. Aguardando o criador aceitar.');openCall(d.call.id,true);refresh()}catch(e){notice(e.message,true)}}}catch(e){$('#call-creator').innerHTML='<option>'+esc(e.message)+'</option>'}}
+ shell('<section class="dashboard"><span class="eyebrow">Conexão privada</span><h1>Chamadas de voz e vídeo</h1><p>Converse em tempo real com os criadores. A chamada pode ser por áudio ou por áudio e vídeo; a cobrança, quando aplicável, é apresentada antes de entrar.</p><div class="panel">'+(state.user.role==='fan'?'<label>Escolha o criador<select id="call-creator"><option value="">Carregando criadores…</option></select></label><label>Tipo de chamada<select id="call-mode"><option value="video">Vídeo e voz</option><option value="audio">Somente voz</option></select></label><small id="call-price-note">O preço da chamada aparecerá ao escolher um criador.</small><button class="btn primary" id="request-call">Solicitar chamada</button>':'<p>Solicitações e chamadas da sua comunidade.</p>')+'<div id="call-list">Carregando chamadas…</div></div><div id="call-stage"></div></section>');
+ const refresh=async()=>{try{const d=await api('/calls');$('#call-list').innerHTML=d.calls.length?d.calls.map(x=>'<article class="feed-line"><b>'+esc(x.other_name)+'</b><small>'+(x.media_mode==='audio'?'Chamada de voz':'Chamada de vídeo')+' · '+esc(x.status)+'</small> '+(state.user.role==='creator'&&x.status==='requested'?'<button class="btn primary" data-accept-call="'+x.id+'">Aceitar</button>':'<button class="btn outline" data-open-call="'+x.id+'">Abrir chamada</button>')+'</article>').join(''):'Nenhuma chamada no momento.';document.querySelectorAll('[data-accept-call]').forEach(b=>b.onclick=async()=>{try{await api('/calls/'+b.dataset.acceptCall,{method:'PATCH',body:JSON.stringify({status:'accepted'})});await refresh();openCall(b.dataset.acceptCall,false)}catch(e){notice(e.message,true)}});document.querySelectorAll('[data-open-call]').forEach(b=>b.onclick=()=>openCall(b.dataset.openCall,state.user.role==='fan'))}catch(e){$('#call-list').textContent=e.message}};
+ if(state.user.role==='fan'){try{const d=await api('/creators');const selector=$('#call-creator'),priceNote=$('#call-price-note');selector.innerHTML='<option value="">Selecione</option>'+d.creators.map(x=>'<option value="'+x.id+'">'+esc(x.display_name)+' · '+(Number(x.call_price_cents)>0?money(x.call_price_cents)+' por chamada':'incluída na assinatura')+'</option>').join('');selector.onchange=()=>{const creator=d.creators.find(x=>x.id===selector.value);priceNote.textContent=!creator?'O preço da chamada aparecerá ao escolher um criador.':Number(creator.call_price_cents)>0?'Preço definido pelo criador: '+money(creator.call_price_cents)+' por chamada. A cobrança será apresentada antes de continuar.':'Chamada incluída na assinatura ativa.'};$('#request-call').onclick=async()=>{const creatorId=selector.value;if(!creatorId)return notice('Selecione um criador.',true);try{const mediaMode=$('#call-mode').value;const d=await api('/calls',{method:'POST',body:JSON.stringify({creatorId,mediaMode})});if(Number(d.call.price_cents)>0){const p=await api('/payments/content/checkout',{method:'POST',body:JSON.stringify({kind:'call',resourceId:d.call.id})});window.location.href=p.checkoutUrl;return}notice('Solicitação enviada. Aguardando o criador aceitar.');openCall(d.call.id,true);refresh()}catch(e){notice(e.message,true)}}}catch(e){$('#call-creator').innerHTML='<option>'+esc(e.message)+'</option>'}}
  await refresh();
 }
 async function closeActiveCall(sendEnd=true){
  if(activeCallTimer){clearInterval(activeCallTimer);activeCallTimer=null}
- if(activeCallStream){activeCallStream.getTracks().forEach(t=>t.stop());activeCallStream=null}
- if(activeCallPC){activeCallPC.close();activeCallPC=null}
+ if(activeCallTracks.length){activeCallTracks.forEach(t=>{try{t.stop();t.close()}catch{}});activeCallTracks=[]}
+ if(activeCallClient){try{await activeCallClient.leave()}catch{}activeCallClient=null}
  const id=activeCallId;activeCallId=null;
  if(sendEnd&&id){try{await api('/calls/'+id,{method:'PATCH',body:JSON.stringify({status:'ended'})})}catch{}}
  const stage=$('#call-stage');if(stage)stage.innerHTML='<p class="muted">Chamada encerrada.</p>';
 }
 async function openCall(callId,initiator){
  if(activeCallId&&activeCallId!==callId)await closeActiveCall();
+ if(!window.AgoraRTC)return notice("O SDK Agora não carregou. Atualize a página e tente novamente.",true);
  activeCallId=callId;
- $('#call-stage').innerHTML='<div class="panel call-stage"><h2>Chamada privada</h2><div class="video-grid"><div><video id="local-video" autoplay muted playsinline></video><small>Você</small></div><div><video id="remote-video" autoplay playsinline></video><small>Outro participante</small></div></div><p id="call-status" class="muted">Preparando câmera e microfone…</p><div class="call-controls"><button class="btn outline" id="toggle-mic">Desligar microfone</button><button class="btn outline" id="toggle-camera">Desligar câmera</button><button class="btn primary" id="hangup-call">Encerrar chamada</button></div></div>';
+ $('#call-stage').innerHTML='<div class="panel call-stage"><h2>Chamada privada</h2><div id="call-media" class="video-grid"><div><div id="local-video" class="live-video"></div><small>Você</small></div><div><div id="remote-video" class="live-video"></div><small>Outro participante</small></div></div><p id="call-status" class="muted">A preparar a chamada…</p><div class="call-controls"><button class="btn outline" id="toggle-mic">Desligar microfone</button><button class="btn outline" id="toggle-camera">Desligar câmera</button><button class="btn primary" id="hangup-call">Encerrar chamada</button></div></div>';
  $('#hangup-call').onclick=()=>closeActiveCall(true);
  try{
-  const config=await api('/calls/ice-config');
-  activeCallPC=new RTCPeerConnection({iceServers:config.iceServers});
-  activeCallStream=await navigator.mediaDevices.getUserMedia({audio:true,video:true});
-  $('#local-video').srcObject=activeCallStream;
-  activeCallStream.getTracks().forEach(track=>activeCallPC.addTrack(track,activeCallStream));
-  activeCallPC.ontrack=e=>{const v=$('#remote-video');if(v)v.srcObject=e.streams[0]};
-  activeCallPC.onicecandidate=e=>{if(e.candidate&&activeCallId===callId)api('/calls/'+callId+'/signals',{method:'POST',body:JSON.stringify({payload:{type:'candidate',candidate:e.candidate.toJSON()}})}).catch(err=>notice(err.message,true))};
-  let lastSignal=0,remoteReady=false,queued=[],offerSent=false;
-  const drain=async()=>{while(queued.length){const candidate=queued.shift();try{await activeCallPC.addIceCandidate(new RTCIceCandidate(candidate))}catch{}}};
-  $('#toggle-mic').onclick=()=>{const t=activeCallStream.getAudioTracks()[0];if(t){t.enabled=!t.enabled;$('#toggle-mic').textContent=t.enabled?'Desligar microfone':'Ligar microfone'}};
-  $('#toggle-camera').onclick=()=>{const t=activeCallStream.getVideoTracks()[0];if(t){t.enabled=!t.enabled;$('#toggle-camera').textContent=t.enabled?'Desligar câmera':'Ligar câmera'}};
-  const poll=async()=>{
-   if(activeCallId!==callId)return;
-   try{
-    const stateCall=await api('/calls/'+callId);
-    if(['ended','rejected'].includes(stateCall.call.status)){await closeActiveCall(false);return}
-    if(initiator&&stateCall.call.status==='accepted'&&!offerSent){offerSent=true;const offer=await activeCallPC.createOffer();await activeCallPC.setLocalDescription(offer);await api('/calls/'+callId+'/signals',{method:'POST',body:JSON.stringify({payload:{type:'offer',description:activeCallPC.localDescription}})});$('#call-status').textContent='Chamando o criador…'}
-    const result=await api('/calls/'+callId+'/signals?after='+lastSignal);
-    for(const item of result.signals){lastSignal=Math.max(lastSignal,Number(item.id));const p=item.payload||{};
-     if(p.type==='offer'&&!initiator){await activeCallPC.setRemoteDescription(new RTCSessionDescription(p.description));remoteReady=true;await drain();const answer=await activeCallPC.createAnswer();await activeCallPC.setLocalDescription(answer);await api('/calls/'+callId+'/signals',{method:'POST',body:JSON.stringify({payload:{type:'answer',description:activeCallPC.localDescription}})});$('#call-status').textContent='Conectando vídeo…'}
-     else if(p.type==='answer'&&initiator){await activeCallPC.setRemoteDescription(new RTCSessionDescription(p.description));remoteReady=true;await drain();$('#call-status').textContent='Chamada conectada.'}
-     else if(p.type==='candidate'&&p.candidate){if(remoteReady)await activeCallPC.addIceCandidate(new RTCIceCandidate(p.candidate));else queued.push(p.candidate)}
-    }
-    if(activeCallPC.connectionState==='connected')$('#call-status').textContent='Chamada conectada.';
-    if(['failed','disconnected'].includes(activeCallPC.connectionState))$('#call-status').textContent='A conexão direta falhou ou está instável. Este modo gratuito não usa relay; a rede pode bloquear a chamada.';
-   }catch(e){const status=$('#call-status');if(status)status.textContent=e.message}
-  };
-  await poll();activeCallTimer=setInterval(poll,1200);
-  $('#call-status').textContent=initiator?'Aguardando o criador aceitar…':'Aguardando o participante iniciar a chamada…';
- }catch(e){$('#call-status').textContent=e.name==='NotAllowedError'?'Permita o acesso à câmera e ao microfone no navegador.':e.message;notice(e.message,true)}
+  let call=(await api('/calls/'+callId)).call;
+  while(activeCallId===callId&&initiator&&call.status==='requested'){
+   const status=$('#call-status');if(status)status.textContent='Aguardando o criador aceitar a chamada…';
+   await new Promise(resolve=>setTimeout(resolve,1800));
+   call=(await api('/calls/'+callId)).call;
+  }
+  if(activeCallId!==callId)return;
+  if(['rejected','ended'].includes(call.status))throw new Error('A chamada foi recusada ou encerrada.');
+  if(!['accepted','live'].includes(call.status))throw new Error('A chamada ainda não está disponível.');
+  const audioOnly=call.media_mode==='audio';
+  if(audioOnly){const media=$('#call-media');if(media)media.innerHTML='<div class="panel"><p>Chamada somente por voz</p></div><div class="panel"><p>Áudio do outro participante será reproduzido automaticamente.</p></div>';const cam=$('#toggle-camera');if(cam)cam.hidden=true}
+  const auth=await api('/agora/token?kind=call&id='+encodeURIComponent(callId));
+  activeCallClient=AgoraRTC.createClient({mode:'rtc',codec:'vp8'});
+  activeCallClient.on('user-published',async(user,mediaType)=>{try{await activeCallClient.subscribe(user,mediaType);if(mediaType==='video'&&!audioOnly)user.videoTrack.play('remote-video');if(mediaType==='audio')user.audioTrack.play();const s=$('#call-status');if(s)s.textContent='Chamada conectada.'}catch(e){notice(e.message,true)}});
+  activeCallClient.on('user-left',()=>{const s=$('#call-status');if(s)s.textContent='O outro participante saiu da chamada.'});
+  activeCallClient.on('connection-state-change',current=>{const s=$('#call-status');if(s&&current==='CONNECTED')s.textContent='Chamada conectada pela Agora.';else if(s&&current==='RECONNECTING')s.textContent='A recuperar a ligação…'});
+  activeCallClient.on('token-privilege-will-expire',async()=>{try{const fresh=await api('/agora/token?kind=call&id='+encodeURIComponent(callId));await activeCallClient.renewToken(fresh.token)}catch(e){notice(e.message,true)}});
+  await activeCallClient.join(auth.appId,auth.channel,auth.token,auth.uid);
+  const localAudio=await AgoraRTC.createMicrophoneAudioTrack();
+  activeCallTracks=[localAudio];
+  if(!audioOnly){const localVideo=await AgoraRTC.createCameraVideoTrack();activeCallTracks.push(localVideo);localVideo.play('local-video')}
+  await activeCallClient.publish(activeCallTracks);
+  $('#toggle-mic').onclick=()=>{localAudio.setEnabled(!localAudio.enabled);$('#toggle-mic').textContent=localAudio.enabled?'Desligar microfone':'Ligar microfone'};
+  const camera=activeCallTracks.find(t=>t.trackMediaType==='video');
+  $('#toggle-camera').onclick=()=>{if(camera){camera.setEnabled(!camera.enabled);$('#toggle-camera').textContent=camera.enabled?'Desligar câmera':'Ligar câmera'}};
+  const s=$('#call-status');if(s)s.textContent='Chamada conectada. Pode conversar.';
+  activeCallTimer=setInterval(async()=>{try{const current=(await api('/calls/'+callId)).call;if(['ended','rejected'].includes(current.status))await closeActiveCall(false)}catch{}},5000);
+ }catch(e){const s=$('#call-status');if(s)s.textContent=e.message;notice(e.message,true)}
 }
 
 document.addEventListener("click",async event=>{const profileButton=event.target.closest("[data-open-creator]");if(profileButton){state.creatorSlug=profileButton.dataset.openCreator;go("creatorProfile");return}const button=event.target.closest("[data-subscribe]");if(!button)return;if(!state.user||state.user.role!=="fan")return notice("Entre como assinante para contratar um plano.",true);button.disabled=true;try{const d=await api("/payments/subscriptions/checkout",{method:"POST",body:JSON.stringify({creatorId:button.dataset.subscribe})});window.location.href=d.checkoutUrl}catch(e){notice(e.message,true);button.disabled=false}});
